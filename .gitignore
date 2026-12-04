@@ -1,0 +1,41 @@
+# Virtual environments
+venv_build/
+.venv/
+venv/
+
+# Python cache and bytecode
+__pycache__/
+*.py[cod]
+
+# Build output
+build/
+dist/
+# Generated specs are ignored; the maintained Windows build recipe is source.
+*.spec
+!windows/wdb-downloader-win.spec
+.appimage_cache/
+.appimage_build/
+*.AppImage
+*.exe
+*.zip
+*.nuitka/
+*.build/
+
+# Backups and temporary files
+*.bak
+*.bak-*
+*.tmp
+*.log
+nuitka-crash-report.xml
+
+# Runtime state and private data
+cookies.txt
+history.json
+config.json
+session.token
+wdb.lock
+build_fingerprint.json
+
+# OS/editor cruft
+.DS_Store
+Thumbs.db

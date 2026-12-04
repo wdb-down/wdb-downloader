@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <title>WDB Batch Grabber</title>
+    <style>
+        * { box-sizing: border-box; }
+        body {
+            width: 430px; margin: 0; padding: 12px;
+            background: #1b1e23; color: #e6edf3;
+            font-family: 'Segoe UI', Tahoma, sans-serif; font-size: 12px;
+        }
+        .hdr {
+            display: flex; align-items: center; justify-content: space-between;
+            border-bottom: 1px solid #30363d; padding-bottom: 8px; margin-bottom: 8px;
+        }
+        .hdr-title { display: flex; align-items: center; gap: 8px; font-weight: bold; font-size: 13px; }
+        .hdr-title img { width: 20px; height: 20px; border-radius: 4px; }
+        .tabs { display: flex; gap: 6px; margin-bottom: 8px; }
+        .tab-btn {
+            flex: 1; padding: 6px 8px; border: 1px solid #30363d; border-radius: 6px;
+            background: #252a32; color: #c9d1d9; cursor: pointer; font-weight: bold; font-size: 11px;
+        }
+        .tab-btn.active { background: #1f6feb; border-color: #388bfd; color: #ffffff; }
+        .search-row { display: flex; gap: 6px; margin-bottom: 8px; align-items: center; }
+        #filterInput {
+            flex: 1; padding: 6px 8px; border-radius: 6px; border: 1px solid #30363d;
+            background: #0d1117; color: #e6edf3; font-size: 12px; outline: none;
+        }
+        #filterInput:focus { border-color: #388bfd; }
+        .sel-bar {
+            display: flex; align-items: center; justify-content: space-between;
+            margin-bottom: 6px; color: #8b949e; font-size: 11px;
+        }
+        .sel-bar label { display: flex; align-items: center; gap: 6px; cursor: pointer; color: #e6edf3; }
+        #linkList {
+            height: 245px; overflow-y: auto; border: 1px solid #30363d;
+            border-radius: 6px; background: #0d1117; padding: 4px;
+        }
+        .item {
+            display: flex; align-items: flex-start; gap: 8px; padding: 6px;
+            border-bottom: 1px solid #21262d; border-radius: 4px; cursor: pointer;
+        }
+        .item:hover { background: #161b22; }
+        .item input { margin-top: 2px; cursor: pointer; }
+        .item-info { min-width: 0; flex: 1; }
+        .item-name { font-weight: bold; color: #e6edf3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .item-url { color: #8b949e; font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+        .badge {
+            display: inline-block; font-size: 9px; font-weight: bold; padding: 1px 5px;
+            border-radius: 4px; margin-right: 4px; background: #1f6feb; color: #fff;
+        }
+        .badge.file { background: #238636; }
+        .badge.link { background: #484f58; }
+        .empty { text-align: center; color: #8b949e; padding: 45px 12px; }
+        .actions { display: flex; gap: 8px; margin-top: 10px; }
+        .btn {
+            flex: 1; padding: 8px 10px; border: none; border-radius: 6px;
+            font-weight: bold; font-size: 12px; cursor: pointer; color: #fff;
+        }
+        #btnSendBatch { background: #1f6feb; }
+        #btnSendBatch:hover { background: #388bfd; }
+        #btnCopyUrls { background: #30363d; color: #e6edf3; }
+        #btnCopyUrls:hover { background: #484f58; }
+        #statusMsg { margin-top: 7px; font-size: 11px; color: #3fb950; min-height: 15px; text-align: center; font-weight: bold; }
+    </style>
+</head>
+<body>
+    <div class="hdr">
+        <div class="hdr-title">
+            <img src="icon.png" alt="">
+            <span>WDB Batch Grabber</span>
+        </div>
+        <a href="options.html" target="_blank" style="color:#58a6ff; text-decoration:none; font-size:11px;">⚙️ Opsi</a>
+    </div>
+
+    <div class="tabs">
+        <button class="tab-btn active" data-tab="media">🎬 Media / Stream</button>
+        <button class="tab-btn" data-tab="file">📁 File / Arsip</button>
+        <button class="tab-btn" data-tab="all">🔗 Semua Link</button>
+    </div>
+
+    <div class="search-row">
+        <input type="text" id="filterInput" placeholder="Filter kata kunci atau ekstensi (misal: .mp4, .pdf)..." spellcheck="false">
+    </div>
+
+    <div class="sel-bar">
+        <label><input type="checkbox" id="chkAll"> Pilih Semua</label>
+        <span id="countInfo">0 terpilih</span>
+    </div>
+
+    <div id="linkList"><div class="empty">Memindai tab aktif...</div></div>
+
+    <div class="actions">
+        <button class="btn" id="btnSendBatch">⬇️ Kirim ke Batch WDB</button>
+        <button class="btn" id="btnCopyUrls">📋 Salin URL</button>
+    </div>
+    <div id="statusMsg"></div>
+
+    <script src="popup.js"></script>
+</body>
+</html>

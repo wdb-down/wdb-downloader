@@ -1,0 +1,6 @@
+# Dependensi runtime + build WDB untuk Windows (Python 3.12 64-bit)
+customtkinter>=5.2,<7
+pillow>=10
+pystray>=0.19
+psutil>=5.9
+pyinstaller>=6.0

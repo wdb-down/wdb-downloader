@@ -1,0 +1,85 @@
+{
+  "manifest_version": 3,
+  "name": "WDB Download Manager Integration",
+  "version": "4.1",
+  "description": "WDB-DOWNLOADER: Network Sniffer & Mencegat unduhan browser.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "wdb-downloader@wdb.local",
+      "strict_min_version": "128.0",
+      "data_collection_permissions": {
+        "required": ["none"]
+      }
+    }
+  },
+  "permissions": [
+    "contextMenus",
+    "downloads",
+    "webRequest",
+    "storage",
+    "tabs",
+    "clipboardWrite"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1:6868/*",
+    "<all_urls>"
+  ],
+  "background": {
+    "scripts": ["background.js"]
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "exclude_matches": [
+        "*://challenges.cloudflare.com/*",
+        "*://*.challenges.cloudflare.com/*",
+        "*://*.cloudflarecaptcha.com/*",
+        "*://www.google.com/recaptcha/*",
+        "*://www.recaptcha.net/*",
+        "*://*.hcaptcha.com/*",
+        "*://accounts.google.com/*"
+      ],
+      "js": ["page_hook.js"],
+      "world": "MAIN",
+      "run_at": "document_start",
+      "all_frames": true
+    },
+    {
+      "matches": ["<all_urls>"],
+      "exclude_matches": [
+        "*://challenges.cloudflare.com/*",
+        "*://*.challenges.cloudflare.com/*",
+        "*://*.cloudflarecaptcha.com/*",
+        "*://www.google.com/recaptcha/*",
+        "*://www.recaptcha.net/*",
+        "*://*.hcaptcha.com/*",
+        "*://accounts.google.com/*"
+      ],
+      "js": ["content.js"],
+      "all_frames": true
+    }
+  ],
+  "action": {
+    "default_icon": {
+      "16": "icon16.png",
+      "48": "icon48.png",
+      "128": "icon128.png"
+    },
+    "default_popup": "popup.html"
+  },
+  "icons": {
+    "16": "icon16.png",
+    "48": "icon48.png",
+    "128": "icon128.png"
+  },
+  "web_accessible_resources": [
+    {
+      "resources": ["icon.png"],
+      "matches": ["<all_urls>"]
+    }
+  ],
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  }
+}

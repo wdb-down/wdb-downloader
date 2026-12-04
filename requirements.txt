@@ -1,0 +1,16 @@
+# WDB Download Manager Pro - Python runtime dependencies
+# Linux and Windows (64-bit)
+
+customtkinter>=5.2,<7
+pillow>=10
+pystray>=0.19
+psutil>=5.9
+
+# Linux tray integration uses the system PyGObject/GTK packages:
+#   Debian/Ubuntu/Mint: sudo apt install python3-gi gir1.2-gtk-3.0
+#   Fedora:            sudo dnf install python3-gobject gtk3
+#   Arch:              sudo pacman -S python-gobject gtk3
+# PyQt6/PyQt5 and libappindicator are optional fallbacks provided by the OS.
+
+# Build-time tools are installed by build.sh (Linux) or
+# windows/build_windows.bat (Windows), not by this runtime file.

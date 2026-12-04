@@ -1,0 +1,30 @@
+WDB Download Manager Pro - Third-Party Licenses
+=================================================
+
+This project downloads media with external programs. Release AppImages may
+bundle the programs below; their licenses apply to those bundled components.
+
+1. yt-dlp
+   License: The Unlicense (public domain dedication)
+   Project: https://github.com/yt-dlp/yt-dlp
+   License text: https://github.com/yt-dlp/yt-dlp/blob/master/LICENSE
+
+2. aria2
+   License: GNU General Public License version 2 or later (GPLv2+)
+   Project: https://github.com/aria2/aria2
+   License text: https://github.com/aria2/aria2/blob/master/COPYING
+
+3. FFmpeg (static build bundled with the AppImage)
+   License: GNU General Public License version 3 (GPLv3)
+   Project: https://ffmpeg.org/
+   Static build source: https://github.com/yt-dlp/FFmpeg-Builds
+   License information: https://ffmpeg.org/legal.html
+
+The source code for these components is available from the project URLs
+above. When redistributing an AppImage that contains them, keep the
+corresponding license notices and comply with the GPL source-offer and
+attribution requirements for the bundled binaries.
+
+Python packages used by the application (CustomTkinter, Pillow, pystray,
+psutil) and build tools (Nuitka, PyInstaller) retain their own licenses;
+refer to each package's distribution metadata for details.
