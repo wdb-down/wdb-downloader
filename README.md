@@ -176,6 +176,8 @@ version control.
 
 ## License
 
+Copyright (C) 2026 wdb-down.
+
 WDB Download Manager Pro is licensed under the GNU General Public License
 version 3 or later (GPLv3+). See [LICENSE](LICENSE) for the full text.
 
