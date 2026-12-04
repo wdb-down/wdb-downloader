@@ -33,12 +33,44 @@ extension bridge, and native Linux theme integration.
 - Optional runtime tools: yt-dlp, aria2c, ffmpeg, and ffprobe.
   Release builds download and bundle these tools automatically.
 
-Typical Debian/Ubuntu/Mint packages:
+### Linux Build Dependencies
+
+The helper scripts auto-detect `apt-get`, `dnf`, `pacman`, and `zypper`.
+You can either let them install missing packages or install the equivalents
+manually:
+
+**Debian / Ubuntu / Linux Mint**
 
 ```bash
-sudo apt install python3 python3-venv python3-tk python3-gi \
-  gir1.2-gtk-3.0 build-essential patchelf ccache
+sudo apt update
+sudo apt install -y build-essential patchelf ccache python3-dev python3-venv \
+  python3-tk python3-gi gir1.2-gtk-3.0
 ```
+
+**Fedora / RHEL-compatible**
+
+```bash
+sudo dnf install -y gcc gcc-c++ patchelf ccache python3-devel python3-pip \
+  python3-tkinter python3-gobject gtk3
+```
+
+**Arch Linux / Manjaro**
+
+```bash
+sudo pacman -S --needed base-devel patchelf ccache python tk python-gobject gtk3
+```
+
+**openSUSE**
+
+```bash
+sudo zypper install -y gcc gcc-c++ patchelf ccache python3-devel python3-pip \
+  python3-tk python3-gobject gtk3
+```
+
+Runtime packages (the installer normally handles these) are `ffmpeg`,
+`aria2`, `curl`, `nodejs`, `zenity`, `libnotify`, `desktop-file-utils`, and
+`hicolor-icon-theme`. Package names differ slightly by distribution; see the
+notes below.
 
 ### Windows
 
@@ -60,6 +92,26 @@ chmod +x build.sh install.sh build_appimage.sh
 # Install the compiled application and desktop entry (requires sudo)
 sudo ./install.sh
 ```
+
+`install.sh` detects the package manager, installs runtime tools, copies the
+application to `/opt/wdb-downloader`, creates `/usr/local/bin/wdb-downloader`,
+and adds a desktop-menu entry. It also installs the standalone yt-dlp binary
+when it is not already present.
+
+### Distribution Notes
+
+- **Debian / Ubuntu / Linux Mint:** ffmpeg, aria2, and the GTK packages are in
+  the standard repositories.
+- **Fedora / RHEL-compatible:** ffmpeg and `libappindicator-gtk3` may require
+  RPM Fusion. The installer tries `ffmpeg`, then `ffmpeg-free`, and skips the
+  optional tray package if it is unavailable. Enable RPM Fusion for full codec
+  and tray support.
+- **Arch Linux / Manjaro:** ffmpeg is in the official repositories. The optional
+  tray packages are `libappindicator-gtk3` and `python-pyqt6`.
+- **openSUSE:** ffmpeg is normally provided by the Packman repository. Enable
+  Packman for full codec support; tray packages remain optional.
+- **Portable AppImage:** build it on the oldest glibc distribution you intend to
+  support. An AppImage built on a newer release may not start on older systems.
 
 To create a portable AppImage instead:
 

@@ -33,15 +33,17 @@ echo "🚀 Memulai instalasi WDB Download Manager Pro..."
 echo "🔍 Mendeteksi sistem operasi dan package manager..."
 
 if command -v pacman >/dev/null; then
-    echo "📦 OS berbasis Arch Linux terdeteksi."
-    PKGS=(ffmpeg aria2 curl tk nodejs zenity libnotify gtk3 python-gobject libappindicator-gtk3 python-pyqt6)
+    echo "📦 OS berbasis Arch Linux / Manjaro terdeteksi."
+    PKGS=(ffmpeg aria2 curl tk nodejs zenity libnotify gtk3 python-gobject desktop-file-utils hicolor-icon-theme)
     [ "$NEEDS_BUILD" -eq 1 ] && PKGS+=(base-devel patchelf ccache)
     pacman -S --needed --noconfirm "${PKGS[@]}"
+    # Tray AppIndicator/PyQt bersifat opsional; jangan gagalkan instalasi inti.
+    pacman -S --needed --noconfirm libappindicator-gtk3 python-pyqt6 2>/dev/null || true
 
 elif command -v apt-get >/dev/null; then
     echo "📦 OS berbasis Debian / Ubuntu / Linux Mint terdeteksi."
     apt-get update
-    PKGS=(ffmpeg aria2 curl python3-tk nodejs zenity libnotify-bin python3-gi gir1.2-gtk-3.0)
+    PKGS=(ffmpeg aria2 curl python3-tk nodejs zenity libnotify-bin python3-gi gir1.2-gtk-3.0 desktop-file-utils hicolor-icon-theme)
     [ "$NEEDS_BUILD" -eq 1 ] && PKGS+=(build-essential patchelf ccache python3-dev python3-venv)
     apt-get install -y "${PKGS[@]}"
     # Paket tray opsional (dipasang terpisah agar kompatibel lintas versi Debian/Ubuntu)
@@ -50,19 +52,31 @@ elif command -v apt-get >/dev/null; then
 
 elif command -v dnf >/dev/null; then
     echo "📦 OS berbasis Fedora / RHEL terdeteksi."
-    PKGS=(ffmpeg aria2 curl python3-tkinter nodejs zenity libnotify gtk3 python3-gobject libappindicator-gtk3)
-    [ "$NEEDS_BUILD" -eq 1 ] && PKGS+=(gcc gcc-c++ patchelf ccache python3-devel)
+    PKGS=(aria2 curl python3-tkinter nodejs zenity libnotify gtk3 python3-gobject desktop-file-utils hicolor-icon-theme)
+    [ "$NEEDS_BUILD" -eq 1 ] && PKGS+=(gcc gcc-c++ patchelf ccache python3-devel python3-pip)
     dnf install -y "${PKGS[@]}"
-    dnf install -y python3-pyqt6 2>/dev/null || dnf install -y python3-qt5 2>/dev/null || true
+    # ffmpeg dan AppIndicator bisa berasal dari RPM Fusion; core app tetap jalan tanpa tray.
+    if ! dnf install -y ffmpeg; then
+        echo "⚠️ ffmpeg tidak tersedia dari repo aktif."
+        dnf install -y ffmpeg-free 2>/dev/null || echo "   Aktifkan RPM Fusion lalu pasang ffmpeg untuk merge audio/video."
+    fi
+    dnf install -y libappindicator-gtk3 2>/dev/null || true
+    dnf install -y python3-pyqt6 2>/dev/null || true
 
 elif command -v zypper >/dev/null; then
     echo "📦 OS berbasis openSUSE terdeteksi."
-    PKGS=(ffmpeg aria2 curl python3-tk nodejs zenity libnotify-tools gtk3 python3-gobject libappindicator-gtk3)
-    [ "$NEEDS_BUILD" -eq 1 ] && PKGS+=(gcc gcc-c++ patchelf ccache python3-devel)
+    PKGS=(aria2 curl python3-tk nodejs zenity libnotify-tools gtk3 python3-gobject desktop-file-utils hicolor-icon-theme)
+    [ "$NEEDS_BUILD" -eq 1 ] && PKGS+=(gcc gcc-c++ patchelf ccache python3-devel python3-pip)
     zypper install -y "${PKGS[@]}"
+    # ffmpeg biasanya disediakan oleh repo Packman; jangan gagalkan instalasi inti.
+    if ! zypper install -y ffmpeg; then
+        echo "⚠️ ffmpeg tidak tersedia dari repo aktif."
+        echo "   Aktifkan repo Packman untuk openSUSE lalu pasang ffmpeg."
+    fi
+    zypper install -y libappindicator-gtk3 2>/dev/null || true
     zypper install -y python3-qt6 2>/dev/null || zypper install -y python3-qt5 2>/dev/null || true
 else
-    echo "⚠️ Package manager tidak dikenali. Pastikan ffmpeg, aria2c, curl, zenity, python3-tk, dan python3-gi terpasang."
+    echo "⚠️ Package manager tidak dikenali. Pasang manual: ffmpeg, aria2, curl, zenity, python3-tk, python3-gi, desktop-file-utils, dan hicolor-icon-theme."
 fi
 
 # 1. Jika hasil build belum ada, jalankan build.sh sebagai user biasa (kompilator sudah siap di atas)

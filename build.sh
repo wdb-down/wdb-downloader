@@ -24,9 +24,9 @@ if ! command -v gcc >/dev/null || ! command -v patchelf >/dev/null || ! command 
         $SUDO_CMD apt-get update
         $SUDO_CMD apt-get install -y build-essential patchelf ccache python3-dev python3-tk python3-venv
     elif command -v dnf >/dev/null; then
-        $SUDO_CMD dnf install -y gcc gcc-c++ patchelf ccache python3-devel python3-tkinter
+        $SUDO_CMD dnf install -y gcc gcc-c++ patchelf ccache python3-devel python3-pip python3-tkinter
     elif command -v zypper >/dev/null; then
-        $SUDO_CMD zypper install -y gcc gcc-c++ patchelf ccache python3-devel python3-tk
+        $SUDO_CMD zypper install -y gcc gcc-c++ patchelf ccache python3-devel python3-pip python3-tk
     else
         echo "⚠️ Package manager tidak dikenali. Pastikan gcc, patchelf, ccache, python3-tk, dan python3-venv terpasang."
     fi
