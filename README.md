@@ -5,6 +5,25 @@ built with Python, Tkinter/CustomTkinter, yt-dlp, and aria2. It combines a
 Nemo-style file browser with a multi-connection download engine, a browser
 extension bridge, and native Linux theme integration.
 
+## Screenshots
+
+| Light theme | Dark theme |
+| --- | --- |
+| ![WDB main window in light theme](docs/screenshots/wdb-main-light.png) | ![WDB main window in dark theme](docs/screenshots/wdb-main-dark.png) |
+
+### Theme Integration
+
+WDB follows the active GTK theme and the desktop's system accent colour. When
+the desktop switches between light and dark mode, or changes its accent colour,
+WDB updates its interface live without a restart. The theme picker below also
+shows the custom themes available on the host system.
+
+| Theme picker - light | Theme picker - dark |
+| --- | --- |
+| ![WDB theme picker in light theme](docs/screenshots/wdb-themes-light.png) | ![WDB theme picker in dark theme](docs/screenshots/wdb-themes-dark.png) |
+
+![WDB download progress and connection details](docs/screenshots/wdb-download-progress.png)
+
 ## Features
 
 - Multi-connection HTTP/HTTPS downloads through aria2, with pause, resume,
