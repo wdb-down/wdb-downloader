@@ -1271,7 +1271,13 @@ def muat_sesi():
             stat = item.get('status', 'Unknown')
             tgl = item.get('date', '-')
             size_val = item.get('size', '-')
-            if any(k in stat for k in ("Download", "Mengunduh", "Memulai", "Start", "Assembly", "Menyatukan")):
+            # Status non-final apa pun (termasuk tahap persiapan/antre) adalah sisa
+            # sesi lama dan harus tampil sebagai Paused, bukan seolah masih aktif.
+            stat_low = str(stat).lower()
+            if not any(k in stat_low for k in (
+                "selesai", "done", "gagal", "failed", "batal", "cancel",
+                "jeda", "paused", "complete", "sukses", "berhasil"
+            )):
                 stat = "Paused"
             item_id = tree.insert("", "end", values=(name, prog, size_val, "-", stat, tgl, item.get('path', ''), item.get('url', '')))
             task_data[item_id] = {
@@ -1811,44 +1817,52 @@ _pasang_ikon_jendela(app, set_default=True)
 
 
 def cek_url_sedang_aktif(url):
+    """Cek hanya proses yang benar-benar berjalan/antre, bukan seluruh riwayat.
+
+    Item riwayat berstatus Paused/Jeda (termasuk sisa tahap persiapan seperti
+    "Fetching page..." atau "Queued (Batch)") tidak boleh memblokir tautan baru
+    dari ekstensi. Pemeriksaan ini sengaja tidak menyentuh widget Tk agar aman
+    dipanggil dari thread server HTTP.
+    """
     if not url or not _APP_ALIVE[0]:
         return False
 
-    def _cek_sekarang():
-        try:
-            if not tree.winfo_exists():
-                return False
-            for item_id in list(all_tree_items):
-                if not tree.exists(item_id):
-                    continue
-                vals = tree.item(item_id, "values")
-                if len(vals) >= 8 and vals[7] == url:
-                    stat = vals[4].lower()
-                    if not any(k in stat for k in ("gagal", "batal", "failed", "canceled", "selesai", "done")):
-                        return True
-        except Exception:
-            pass
-        return False
+    url_norm = bersihkan_url_cloudflare(str(url).strip())
 
-    # Jika sudah di main thread, jalankan langsung (cegah self-deadlock!)
-    if threading.current_thread() is threading.main_thread():
-        return _cek_sekarang()
-
-    result = [False]
-    evt = threading.Event()
-
-    def _check_di_main_thread():
-        try:
-            result[0] = _cek_sekarang()
-        finally:
-            evt.set()
+    def _url_sama(u):
+        if not u:
+            return False
+        return bersihkan_url_cloudflare(str(u).strip()) == url_norm
 
     try:
-        app.after(0, _check_di_main_thread)
-        evt.wait(timeout=2.0)
+        # active_tasks hanya berisi proses yang masih hidup. Proses yang dijeda
+        # atau dibatalkan tidak boleh dianggap sebagai unduhan yang sedang jalan.
+        for item_id, t_run in list(active_tasks.items()):
+            if not isinstance(t_run, dict):
+                continue
+            if t_run.get('paused', False) or t_run.get('canceled', False):
+                continue
+            if _url_sama(task_data.get(item_id, {}).get('url', '')):
+                return True
+
+        # Item batch yang belum sempat masuk active_tasks tetap dianggap antre.
+        for item_id in list(batch_download_queue):
+            if _url_sama(task_data.get(item_id, {}).get('url', '')):
+                return True
+
+        # Jembatan singkat saat restart/limit-change: proses lama sudah berhenti
+        # tetapi proses baru belum terdaftar di active_tasks.
+        now = time.time()
+        for item_id, info in list(task_data.items()):
+            if not isinstance(info, dict) or item_id in active_tasks:
+                continue
+            if not (info.get('reloading_limit', False) or info.get('starting_until', 0) > now):
+                continue
+            if _url_sama(info.get('url', '')):
+                return True
     except Exception:
         pass
-    return result[0]
+    return False
 
 
 batch_session = {
@@ -4127,7 +4141,7 @@ def tampilkan_popup_xdm(url_baru, referer_baru="", filename_baru="", extra_heade
     else:
         fmt_default = combo_format.get()
 
-    if preloaded_popup is None:
+    if preloaded_popup is None or not preloaded_popup.winfo_exists():
         init_preloaded_popup()
     else:
         _terapkan_tema_confirm_popup()
