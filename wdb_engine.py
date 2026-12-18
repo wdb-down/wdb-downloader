@@ -2320,7 +2320,7 @@ def jalankan_update_ytdlp(log_fn, on_done_err, is_id=True):
             on_done_err(ok_fb, msg_fb)
             return
 
-        if any(k in joined for k in ("permission denied", "unable to write", "access is denied", "winerror 5", "permissionerror")):
+        if any(k in joined for k in ("permission denied", "insufficient permissions", "unable to write", "access is denied", "winerror 5", "permissionerror")):
             if IS_WINDOWS:
                 target_baru = os.path.join(get_bin_dir(), "yt-dlp.exe")
                 log_fn("🔐 Tidak punya izin menulis biner lama; memasang yt-dlp terbaru ke folder pengguna...\n")

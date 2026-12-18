@@ -3,6 +3,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT_DIR not in sys.path:
@@ -184,6 +185,34 @@ class TestRakitPerintahUnduh(unittest.TestCase):
 
             cmd_mp3, _ = self._rakit(tmp, "https://www.youtube.com/watch?v=dQw4w9WgXcQ", fmt_idx=5, custom_filename="lagu.mp4")
             self.assertEqual(cmd_mp3[cmd_mp3.index("-o") + 1], "lagu.%(ext)s")
+
+
+class TestUpdateYtdlp(unittest.TestCase):
+    def test_insufficient_permissions_memicu_fallback_pkexec(self):
+        fake_proc = mock.MagicMock()
+        fake_proc.stdout = ["ERROR: Insufficient permissions to write to /usr/local/bin/yt-dlp\n"]
+        fake_proc.returncode = 1
+        fake_run = mock.MagicMock(returncode=0, stdout="Updated yt-dlp\n")
+        done = []
+
+        with mock.patch.object(eng, "cari_biner", return_value="/usr/local/bin/yt-dlp"), \
+             mock.patch.object(eng, "env_subprocess_bersih", return_value={}), \
+             mock.patch.object(eng, "kwargs_popen_latar", return_value={}), \
+             mock.patch.object(eng, "IS_WINDOWS", False), \
+             mock.patch("shutil.which", return_value="/usr/bin/pkexec"), \
+             mock.patch("os.path.isfile", return_value=True), \
+             mock.patch("subprocess.Popen", return_value=fake_proc) as p_popen, \
+             mock.patch("subprocess.run", return_value=fake_run) as p_run:
+            eng.jalankan_update_ytdlp(
+                lambda *_a, **_k: None,
+                lambda ok, msg: done.append((ok, msg)),
+                is_id=True,
+            )
+
+        self.assertEqual(p_popen.call_args[0][0][1], "-U")
+        self.assertEqual(p_run.call_count, 1)
+        self.assertEqual(p_run.call_args[0][0][:2], ["/usr/bin/pkexec", "/usr/local/bin/yt-dlp"])
+        self.assertEqual(done[-1][0], True)
 
 
 if __name__ == "__main__":
