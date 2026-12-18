@@ -15,6 +15,7 @@ import urllib.parse
 from logging.handlers import RotatingFileHandler
 
 IS_WINDOWS = os.name == "nt"
+IS_APPIMAGE = bool(os.environ.get("APPIMAGE"))
 
 def _folder_data_wdb():
     if IS_WINDOWS:
@@ -39,14 +40,15 @@ PARTS_SUBDIR_NAME = ".wdb_parts"
 _BIN_DIR_CACHE = [None]
 
 def get_bin_dir(create=True):
-    """Folder biner pendamping di Windows (%LOCALAPPDATA%\\WDB Downloader\\bin)."""
-    if not IS_WINDOWS:
-        return ""
-    folder = _BIN_DIR_CACHE[0]
-    if not folder:
-        base = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA") or os.path.expanduser("~")
-        folder = os.path.join(base, "WDB Downloader", "bin")
-        _BIN_DIR_CACHE[0] = folder
+    """Folder biner pendamping (%LOCALAPPDATA%\\WDB Downloader\\bin di Windows, ~/.config/wdb-downloader/bin di Linux)."""
+    if IS_WINDOWS:
+        folder = _BIN_DIR_CACHE[0]
+        if not folder:
+            base = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA") or os.path.expanduser("~")
+            folder = os.path.join(base, "WDB Downloader", "bin")
+            _BIN_DIR_CACHE[0] = folder
+    else:
+        folder = os.path.join(CONFIG_DIR, "bin")
     if create:
         try:
             os.makedirs(folder, exist_ok=True)
@@ -237,6 +239,12 @@ def env_subprocess_bersih():
             if os.path.isdir(folder) and folder not in bagian:
                 bagian.insert(0, folder)
         env["PATH"] = os.pathsep.join(bagian)
+    else:
+        folder_bin = get_bin_dir(create=False)
+        if folder_bin and os.path.isdir(folder_bin):
+            bagian = [p for p in env.get("PATH", "").split(os.pathsep) if p and p != folder_bin]
+            bagian.insert(0, folder_bin)
+            env["PATH"] = os.pathsep.join(bagian)
     return env
 
 
@@ -1649,7 +1657,6 @@ def jalankan_tugas_unduhan(item_id, cmd, target_dir, target_url, is_auto_folder,
 
 DEFAULT_SOURCE_DIR = ""
 TRACKED_SOURCE_FILES = ("wdb-downloader.py", "wdb_engine.py", "wdb_server.py", "icon.png")
-IS_APPIMAGE = bool(os.environ.get("APPIMAGE"))
 
 
 def deteksi_folder_sumber_wdb(saved_dir=""):
@@ -2123,7 +2130,7 @@ def _ambil_sha256_dari_sums(sums_text, asset_name):
     return ""
 
 
-def _update_ytdlp_tanpa_api(real_yt, env_clean, log_fn, is_id=True):
+def _update_ytdlp_tanpa_api(real_yt, env_clean, log_fn, is_id=True, cur_ver_bin=None):
     """
     Fallback pembaruan yt-dlp saat api.github.com terkena 403 rate limit:
     Membaca versi terbaru dari redirect halaman web releases/latest lalu mengunduh biner langsung.
@@ -2132,13 +2139,18 @@ def _update_ytdlp_tanpa_api(real_yt, env_clean, log_fn, is_id=True):
 
     target_bin = os.path.realpath(real_yt)
     if not os.path.isfile(target_bin):
-        if not (IS_WINDOWS and os.path.basename(target_bin).lower() == "yt-dlp.exe"):
+        nama_bin = os.path.basename(target_bin).lower()
+        izin_target = (
+            (IS_WINDOWS and nama_bin == "yt-dlp.exe")
+            or (not IS_WINDOWS and nama_bin == "yt-dlp")
+        )
+        if not izin_target:
             return False, (
                 f"Biner yt-dlp tidak ditemukan di {target_bin}."
                 if is_id else f"yt-dlp binary not found at {target_bin}."
             )
         try:
-            os.makedirs(os.path.dirname(target_bin), exist_ok=True)
+            os.makedirs(os.path.dirname(target_bin) or ".", exist_ok=True)
         except Exception:
             pass
         head = b""
@@ -2152,7 +2164,7 @@ def _update_ytdlp_tanpa_api(real_yt, env_clean, log_fn, is_id=True):
 
     if IS_WINDOWS:
         asset_name = "yt-dlp.exe"
-    elif head.startswith(b"\x7fELF"):
+    elif head.startswith(b"\x7fELF") or not head:
         mach = os.uname().machine.lower()
         asset_name = "yt-dlp_linux_aarch64" if mach in ("aarch64", "arm64") else "yt-dlp_linux"
     elif head.startswith(b"#!") and b"PK\x03\x04" in head:
@@ -2167,13 +2179,19 @@ def _update_ytdlp_tanpa_api(real_yt, env_clean, log_fn, is_id=True):
     log_fn("⚡ [WDB Fallback] GitHub API terkena rate limit. Memeriksa versi langsung lewat halaman rilis...\n")
 
     cur_ver = ""
-    try:
-        cur_ver = subprocess.check_output(
-            [target_bin, "--version"], text=True, env=env_clean, timeout=5,
-            creationflags=flag_proses_tersembunyi()
-        ).strip()
-    except Exception:
-        pass
+    cur_ver_path = ""
+    if os.path.isfile(target_bin):
+        cur_ver_path = target_bin
+    elif cur_ver_bin and os.path.isfile(cur_ver_bin):
+        cur_ver_path = cur_ver_bin
+    if cur_ver_path:
+        try:
+            cur_ver = subprocess.check_output(
+                [cur_ver_path, "--version"], text=True, env=env_clean, timeout=5,
+                creationflags=flag_proses_tersembunyi()
+            ).strip()
+        except Exception:
+            pass
 
     ua = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"
     req_latest = urllib.request.Request(
@@ -2249,7 +2267,7 @@ def _update_ytdlp_tanpa_api(real_yt, env_clean, log_fn, is_id=True):
         if IS_WINDOWS:
             os.makedirs(parent_dir or ".", exist_ok=True)
             shutil.copy2(tmp_bin, target_bin)
-        elif os.access(target_bin, os.W_OK) and os.access(parent_dir, os.W_OK):
+        elif (not os.path.exists(target_bin) or os.access(target_bin, os.W_OK)) and os.access(parent_dir, os.W_OK):
             shutil.copy2(tmp_bin, target_bin)
             os.chmod(target_bin, 0o755)
         else:
@@ -2285,13 +2303,32 @@ def _update_ytdlp_tanpa_api(real_yt, env_clean, log_fn, is_id=True):
 def jalankan_update_ytdlp(log_fn, on_done_err, is_id=True):
     """Memperbarui biner yt-dlp ke versi terbaru (dengan fallback otomatis jika GitHub API terkena rate limit)"""
     try:
-        ytdlp_bin = cari_biner("yt-dlp", ("/usr/local/bin/yt-dlp",))
-        real_yt = ytdlp_bin if os.path.isfile(ytdlp_bin) else (shutil.which(ytdlp_bin) or ytdlp_bin)
         env_clean = env_subprocess_bersih()
+        ytdlp_bin = cari_biner("yt-dlp", ("/usr/local/bin/yt-dlp",))
+        real_yt = ytdlp_bin if os.path.isfile(ytdlp_bin) else (shutil.which(ytdlp_bin, path=env_clean.get("PATH")) or ytdlp_bin)
         if IS_WINDOWS and not os.path.isfile(real_yt):
             target_baru = os.path.join(get_bin_dir(), "yt-dlp.exe")
             log_fn(f"\n⬆️ [yt-dlp] Belum terpasang; mengunduh ke {target_baru}...\n")
             ok_fb, msg_fb = _update_ytdlp_tanpa_api(target_baru, env_clean, log_fn, is_id=is_id)
+            on_done_err(ok_fb, msg_fb)
+            return
+        appdir = os.environ.get("APPDIR") or ""
+        mount_appimage = False
+        if IS_APPIMAGE:
+            try:
+                real_abs = os.path.realpath(real_yt) if real_yt else ""
+            except Exception:
+                real_abs = real_yt or ""
+            if appdir and (real_abs == appdir or real_abs.startswith(appdir.rstrip(os.sep) + os.sep)):
+                mount_appimage = True
+            elif "/tmp/.mount_" in (real_abs or ""):
+                mount_appimage = True
+        if mount_appimage:
+            target_baru = os.path.join(get_bin_dir(create=True), "yt-dlp")
+            log_fn(f"\n⬆️ [yt-dlp] Biner berada di mount AppImage read-only; memasang versi terbaru ke {target_baru}...\n")
+            ok_fb, msg_fb = _update_ytdlp_tanpa_api(
+                target_baru, env_clean, log_fn, is_id=is_id, cur_ver_bin=real_yt
+            )
             on_done_err(ok_fb, msg_fb)
             return
         log_fn(f"\n⬆️ [yt-dlp] Memeriksa pembaruan ({ytdlp_bin})...\n")

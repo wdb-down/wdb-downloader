@@ -214,6 +214,50 @@ class TestUpdateYtdlp(unittest.TestCase):
         self.assertEqual(p_run.call_args[0][0][:2], ["/usr/bin/pkexec", "/usr/local/bin/yt-dlp"])
         self.assertEqual(done[-1][0], True)
 
+    def test_appimage_mount_readonly_tanpa_pkexec_ke_folder_pengguna(self):
+        mount_bin = "/tmp/.mount_WDBabc123/usr/bin/yt-dlp"
+        done = []
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(eng, "IS_WINDOWS", False), \
+                 mock.patch.object(eng, "IS_APPIMAGE", True), \
+                 mock.patch.object(eng, "CONFIG_DIR", tmp), \
+                 mock.patch.object(eng, "_BIN_DIR_CACHE", [None]), \
+                 mock.patch.dict(os.environ, {"APPDIR": "/tmp/.mount_WDBabc123"}, clear=False), \
+                 mock.patch.object(eng, "cari_biner", return_value="yt-dlp"), \
+                 mock.patch("shutil.which", return_value=mount_bin), \
+                 mock.patch("os.path.isfile", side_effect=lambda p: p == mount_bin), \
+                 mock.patch.object(eng, "_update_ytdlp_tanpa_api", return_value=(True, "ok")) as p_update, \
+                 mock.patch("subprocess.Popen") as p_popen, \
+                 mock.patch("subprocess.run") as p_run:
+                eng.jalankan_update_ytdlp(
+                    lambda *_a, **_k: None,
+                    lambda ok, msg: done.append((ok, msg)),
+                    is_id=True,
+                )
+
+        expected_target = os.path.join(tmp, "bin", "yt-dlp")
+        self.assertEqual(p_update.call_count, 1)
+        self.assertEqual(p_update.call_args[0][0], expected_target)
+        self.assertEqual(p_update.call_args[1].get("cur_ver_bin"), mount_bin)
+        p_popen.assert_not_called()
+        p_run.assert_not_called()
+        self.assertEqual(done[-1][0], True)
+
+    def test_env_subprocess_bersih_menaruh_bin_dir_di_awal_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = os.path.join(tmp, "bin")
+            os.makedirs(bin_dir, exist_ok=True)
+            mount_dir = "/tmp/.mount_WDBabc123/usr/bin"
+            with mock.patch.object(eng, "IS_WINDOWS", False), \
+                 mock.patch.object(eng, "CONFIG_DIR", tmp), \
+                 mock.patch.object(eng, "_BIN_DIR_CACHE", [None]), \
+                 mock.patch.dict(os.environ, {"PATH": mount_dir + os.pathsep + "/usr/bin"}, clear=True):
+                env = eng.env_subprocess_bersih()
+
+        bagian = env["PATH"].split(os.pathsep)
+        self.assertEqual(bagian[0], bin_dir)
+        self.assertIn(mount_dir, bagian)
+
 
 if __name__ == "__main__":
     unittest.main()
