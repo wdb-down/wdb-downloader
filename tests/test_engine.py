@@ -261,3 +261,118 @@ class TestUpdateYtdlp(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class TestDeteksiKebutuhanCookies(unittest.TestCase):
+    def test_cdn_token_mandiri(self):
+        r = eng.deteksi_kebutuhan_cookies("https://cdn.example.com/v.mp4?Signature=abc&Expires=123")
+        self.assertFalse(r["butuh_cookies"])
+        self.assertFalse(r.perlu_probe)
+        self.assertEqual(r["tingkat"], "none")
+
+    def test_cdn_host_langsung(self):
+        r = eng.deteksi_kebutuhan_cookies("https://rr1.googlevideo.com/videoplayback?id=1")
+        self.assertFalse(r["butuh_cookies"])
+        self.assertFalse(r.perlu_probe)
+
+    def test_domain_wajib_login(self):
+        for url in ("https://www.instagram.com/p/abc", "https://x.com/user/status/1", "https://www.patreon.com/posts/1"):
+            r = eng.deteksi_kebutuhan_cookies(url)
+            self.assertTrue(r["butuh_cookies"])
+            self.assertFalse(r.perlu_probe)
+
+    def test_hint_cloudflare(self):
+        r = eng.deteksi_kebutuhan_cookies("https://example.com/file.zip", hints={"has_cf_cookie": True})
+        self.assertTrue(r["butuh_cookies"])
+        self.assertFalse(r.perlu_probe)
+
+    def test_hint_session(self):
+        r = eng.deteksi_kebutuhan_cookies("https://example.com/file.zip", headers={"Cookie": "sessionid=abc"})
+        self.assertTrue(r["butuh_cookies"])
+        self.assertFalse(r.perlu_probe)
+
+    def test_url_umum_ambigu(self):
+        r = eng.deteksi_kebutuhan_cookies("https://example.com/download/file")
+        self.assertFalse(r["butuh_cookies"]) if r["butuh_cookies"] is not None else True
+        self.assertTrue(r.perlu_probe)
+
+    def test_probe_403(self):
+        class FakeResp:
+            status = 403
+            headers = {}
+            def geturl(self):
+                return "https://example.com/file"
+            def read(self, n):
+                return b""
+        with mock.patch("urllib.request.urlopen", side_effect=__import__("urllib.error", fromlist=["HTTPError"]).HTTPError("u", 403, "Forbidden", {}, None)):
+            # patch geturl/read on exception not available; instead monkeypatch helper by patching urlopen to raise HTTPError with geturl
+            pass
+        # Simpler: patch eng.probe by monkeypatching urllib.request.urlopen to return 403 via HTTPError
+        import urllib.error
+        err = urllib.error.HTTPError("https://example.com/file", 403, "Forbidden", {}, None)
+        err.geturl = lambda: "https://example.com/file"
+        err.read = lambda n=4096: b""
+        with mock.patch("urllib.request.urlopen", return_value=None) if False else mock.patch("urllib.request.urlopen", side_effect=err):
+            r = eng.probe_kebutuhan_cookies_async("https://example.com/file")
+        self.assertTrue(r["butuh_cookies"])
+
+    def test_probe_206(self):
+        class Resp:
+            status = 206
+            headers = {"Content-Type": "application/octet-stream"}
+            def geturl(self):
+                return "https://example.com/file"
+            def read(self, n):
+                return b""
+        with mock.patch("urllib.request.urlopen", return_value=Resp()):
+            # urlopen used as context manager
+            pass
+        # Use context manager support
+        class CM:
+            def __init__(self, r):
+                self.r = r
+            def __enter__(self):
+                return self.r
+            def __exit__(self, *a):
+                return False
+        with mock.patch("urllib.request.urlopen", return_value=CM(Resp())):
+            r = eng.probe_kebutuhan_cookies_async("https://example.com/file")
+        self.assertFalse(r["butuh_cookies"])
+
+    def test_auto_retry_once(self):
+        # simulate yt-dlp command failing with bot check, source cookies available
+        import tempfile, os
+        with tempfile.TemporaryDirectory() as tmp:
+            cf = os.path.join(tmp, "cookies.txt")
+            with open(cf, "w") as f:
+                f.write("# Netscape\n")
+            with mock.patch.object(eng, "CONFIG_DIR", tmp), \
+                 mock.patch.object(eng, "pilih_sumber_cookies_otomatis", return_value=cf):
+                # patch subprocess.Popen to fail once then succeed
+                fake_fail = mock.MagicMock()
+                fake_fail.stdout = ["ERROR: Sign in to confirm you're not a bot\n"]
+                fake_fail.returncode = 1
+                fake_fail.wait = lambda: None
+                fake_ok = mock.MagicMock()
+                fake_ok.stdout = []
+                fake_ok.returncode = 0
+                fake_ok.wait = lambda: None
+                # Popen returns fail first call, ok second
+                with mock.patch("subprocess.Popen", side_effect=[fake_fail, fake_ok]) as pp:
+                    cb = {
+                        'get_is_id': lambda: False,
+                        'get_initial_name': lambda iid: "file.mp4",
+                        'ui_call': lambda fn: fn(),
+                        'set_prep_stage': lambda *a, **k: None,
+                        'append_log': lambda *a, **k: None,
+                        'set_tree_col': lambda *a, **k: None,
+                        'reset_stream_ui': lambda *a, **k: None,
+                        'update_ui_unduh': lambda *a, **k: None,
+                        'kunci_mode_menyatukan': lambda *a, **k: None,
+                        'update_judul_popup': lambda *a, **k: None,
+                        'on_done': lambda *a, **k: None,
+                        'on_failed': lambda *a, **k: None,
+                        'on_canceled': lambda *a, **k: None,
+                        'on_finally': lambda: None,
+                    }
+                    eng.jalankan_tugas_unduhan("item1", ["yt-dlp", "https://example.com/v"], tmp, "https://example.com/v", False, {}, {}, cb)
+                self.assertEqual(pp.call_count, 2)

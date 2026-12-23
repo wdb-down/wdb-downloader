@@ -1958,10 +1958,11 @@ def _masukkan_item_batch_ke_antrean(url_baru, referer_baru="", filename_baru="",
             set_tree_col(iid, 4, "Jeda" if is_id else "Paused")
 
 
-def _tangani_permintaan_ekstensi(u, r, fn, hdrs=None):
+def _tangani_permintaan_ekstensi(u, r, fn, hdrs=None, hints=None):
     hdrs = hdrs or {}
+    hints = hints or {}
     if fn and fn.startswith("[WDB_BATCH_SETUP]"):
-        tampilkan_popup_batch_setup(u, r, fn[len("[WDB_BATCH_SETUP]"):].strip())
+        tampilkan_popup_batch_setup(u, r, fn[len("[WDB_BATCH_SETUP]"):].strip(), extra_headers=hdrs, hints=hints)
     elif fn and fn.startswith("[WDB_BATCH]"):
         clean_fn = fn[len("[WDB_BATCH]"):].strip()
         if batch_session['canceled']:
@@ -1971,11 +1972,11 @@ def _tangani_permintaan_ekstensi(u, r, fn, hdrs=None):
         else:
             _masukkan_item_batch_ke_antrean(u, r, clean_fn, hdrs)
     else:
-        tampilkan_popup_xdm(u, r, fn, hdrs)
+        tampilkan_popup_xdm(u, r, fn, hdrs, hints)
 
 
 mulai_server_ekstensi(
-    on_download_req=lambda u, r, fn, hdrs=None: app.after(0, lambda: _tangani_permintaan_ekstensi(u, r, fn, hdrs or {})),
+    on_download_req=lambda u, r, fn, hdrs=None, hints=None: app.after(0, lambda: _tangani_permintaan_ekstensi(u, r, fn, hdrs or {}, hints or {})),
     on_focus_req=lambda: app.after(0, gain_focus),
     on_quit_req=lambda: app.after(0, saat_ditutup),
     is_url_active_fn=cek_url_sedang_aktif
@@ -3855,6 +3856,22 @@ def init_preloaded_popup():
     lbl_p_brw = ctk.CTkLabel(f_opt2, text="Cookies :", width=60, anchor="w"); lbl_p_brw.pack(side="left")
     c_brw = ctk.CTkOptionMenu(f_opt2, values=COOKIES_VALS, dynamic_resizing=False)
     c_brw.pack(side="left", fill="x", expand=True)
+    lbl_cookie_status = ctk.CTkLabel(f_opt2, text="", width=220, anchor="w", font=ctk.CTkFont(family=SYS_FONT, size=11))
+    lbl_cookie_status.pack(side="left", padx=(8, 0))
+
+    def _on_cookie_dropdown_change(*args):
+        try:
+            vv = preloaded_vars
+            if vv.get('auto_setting'):
+                return
+            vv['user_overridden'] = True
+            lbl = vv.get('lbl_cookie_status')
+            if lbl is not None:
+                is_id_now = (var_bahasa.get() == "Bahasa Indonesia")
+                lbl.configure(text=("Diatur manual" if is_id_now else "Manual"))
+        except Exception:
+            pass
+    c_brw.bind("<<ComboboxSelected>>", _on_cookie_dropdown_change)
 
     f_chk = ctk.CTkFrame(preloaded_popup, fg_color="transparent"); f_chk.pack(fill="x", padx=20, pady=10)
     v_auto = tk.BooleanVar(value=var_otomasi.get()); v_spon = tk.BooleanVar(value=var_sponsor.get())
@@ -3985,6 +4002,8 @@ def init_preloaded_popup():
         'c_cat': c_cat, 'v_auto_cat': v_auto_cat, 'chk_p_autocat': chk_p_autocat, 'lbl_p_cat': lbl_p_cat,
         'btn_loc_drop': btn_loc_drop,
         'c_fmt': c_fmt, 'c_cdc': c_cdc, 'c_bit': c_bit, 'c_fps': c_fps, 'c_con': c_con, 'c_brw': c_brw,
+        'lbl_cookie_status': lbl_cookie_status,
+        'user_overridden': False, 'auto_setting': False, 'hints': {},
         'v_auto': v_auto, 'v_spon': v_spon, 'v_thmb': v_thmb, 'v_subs': v_subs,
         'toggle_fn': toggle_popup_setting,
         'lbl_cap': lbl_cap,
@@ -4040,7 +4059,7 @@ def _terapkan_tema_confirm_popup():
         pass
 
 
-def tampilkan_popup_batch_setup(url_baru, referer_baru="", batch_label=""):
+def tampilkan_popup_batch_setup(url_baru, referer_baru="", batch_label="", extra_headers=None, hints=None):
     """Membuka jendela Download Confirmation lebih dulu saat All Ep diklik agar user memilih folder simpan"""
     global preloaded_popup, preloaded_vars, last_popup_time
     last_popup_time = time.time()
@@ -4059,6 +4078,10 @@ def tampilkan_popup_batch_setup(url_baru, referer_baru="", batch_label=""):
     is_id = (var_bahasa.get() == "Bahasa Indonesia")
     v = preloaded_vars
     v['is_batch_setup_mode'] = True
+    v['hints'] = dict(hints) if isinstance(hints, dict) else {}
+    v['user_overridden'] = False
+    v['auto_setting'] = False
+    v['extra_headers'] = dict(extra_headers) if isinstance(extra_headers, dict) else {}
     v['lbl_cap'].configure(
         text="Pilih folder simpan & pengaturan untuk Unduhan Massal (All Ep)!" if is_id
         else "Choose save folder & settings for Batch Download (All Ep)!"
@@ -4100,6 +4123,8 @@ def tampilkan_popup_batch_setup(url_baru, referer_baru="", batch_label=""):
     v['v_thmb'].set(var_thumb.get()); v['v_subs'].set(var_subs.get())
     v['toggle_fn']()
 
+    _jalankan_deteksi_cookies_popup(url_baru, referer_baru or url_baru, v.get('hints'))
+
     w_pop, h_pop = 740, 500
     preloaded_popup.geometry(_geometri_tengah_jendela(w_pop, h_pop))
     _pasang_ikon_jendela(preloaded_popup)
@@ -4112,7 +4137,141 @@ def tampilkan_popup_batch_setup(url_baru, referer_baru="", batch_label=""):
     app.after(200, lambda: preloaded_popup.attributes('-topmost', False) if preloaded_popup.winfo_exists() else None)
 
 
-def tampilkan_popup_xdm(url_baru, referer_baru="", filename_baru="", extra_headers=None):
+def _map_sumber_cookies_ke_nilai_dropdown(source):
+    try:
+        s = str(source or "").strip()
+        low = s.lower()
+        if low in ("", "none", "tidak pakai"):
+            return COOKIES_VALS[0]
+        if "firefox" in low:
+            return "Firefox"
+        if "brave" in low:
+            return "Brave"
+        if "edge" in low or "edg" in low:
+            return "Edge"
+        if "chrome" in low or "chromium" in low:
+            return "Chrome"
+        if os.path.isfile(s):
+            return COOKIES_VALS[5]
+        if "file" in low:
+            return COOKIES_VALS[5]
+        return COOKIES_VALS[0]
+    except Exception:
+        return COOKIES_VALS[0]
+
+
+def _set_status_label_cookies(res, is_id):
+    try:
+        v = preloaded_vars
+        lbl = v.get('lbl_cookie_status')
+        if lbl is None:
+            return
+        butuh = res.get('butuh_cookies') if isinstance(res, dict) else getattr(res, 'butuh_cookies', None)
+        tingkat = res.get('tingkat') if isinstance(res, dict) else getattr(res, 'tingkat', '')
+        alasan = (res.get('alasan_id') if (isinstance(res, dict) and is_id) else (res.get('alasan_en') if isinstance(res, dict) else ''))
+        if not isinstance(res, dict):
+            alasan = (res.alasan_id if is_id else res.alasan_en)
+        if butuh is True:
+            if tingkat == "recommended":
+                teks = ("Cookies disarankan: " + str(alasan)) if is_id else ("Cookies recommended: " + str(alasan))
+            else:
+                teks = ("Cookies diperlukan: " + str(alasan)) if is_id else ("Cookies required: " + str(alasan))
+        elif butuh is False:
+            if tingkat == "checking":
+                teks = ("Memeriksa kebutuhan cookies...") if is_id else ("Checking cookie requirement...")
+            else:
+                teks = ("Publik (tanpa cookies)") if is_id else ("Public (no cookies)")
+        else:
+            if tingkat == "checking":
+                teks = ("Memeriksa kebutuhan cookies...") if is_id else ("Checking cookie requirement...")
+            else:
+                teks = ("Publik (tanpa cookies)") if is_id else ("Public (no cookies)")
+        if v.get('user_overridden'):
+            teks = ("Diatur manual") if is_id else ("Manual")
+        lbl.configure(text=teks)
+    except Exception:
+        pass
+
+
+def _jalankan_deteksi_cookies_popup(url, referer, hints=None):
+    try:
+        v = preloaded_vars
+        if not v:
+            return
+        is_id = (var_bahasa.get() == "Bahasa Indonesia")
+        hints = hints if isinstance(hints, dict) else (v.get('hints') or {})
+        from wdb_engine import deteksi_kebutuhan_cookies, probe_kebutuhan_cookies_async, pilih_sumber_cookies_otomatis
+        res = deteksi_kebutuhan_cookies(url, referer=referer or url, headers=None, hints=hints)
+        # sinkron: set dropdown awal jika belum override
+        if not v.get('user_overridden'):
+            butuh = res.get('butuh_cookies') if isinstance(res, dict) else getattr(res, 'butuh_cookies', None)
+            if butuh is True:
+                src = pilih_sumber_cookies_otomatis(
+                    preferensi_terakhir=combo_browser.get(),
+                    browser_hint=hints.get('browser_hint', '') if isinstance(hints, dict) else '',
+                    cookies_file=os.path.join(CONFIG_DIR, 'cookies.txt'),
+                )
+                val = _map_sumber_cookies_ke_nilai_dropdown(src)
+                v['auto_setting'] = True
+                v['c_brw'].set(val)
+                v['auto_setting'] = False
+            elif butuh is False:
+                v['auto_setting'] = True
+                v['c_brw'].set(COOKIES_VALS[0])
+                v['auto_setting'] = False
+        _set_status_label_cookies(res, is_id)
+
+        perlu_probe = res.get('perlu_probe') if isinstance(res, dict) else getattr(res, 'perlu_probe', False)
+        if perlu_probe and not v.get('user_overridden'):
+            def _worker():
+                try:
+                    probe_res = probe_kebutuhan_cookies_async(
+                        url, referer=referer or url, headers=None,
+                        allow_insecure_tls=var_insecure_tls.get(), timeout=3.5,
+                    )
+                except Exception:
+                    probe_res = None
+                def _apply():
+                    try:
+                        vv = preloaded_vars
+                        if not vv or not preloaded_popup or not preloaded_popup.winfo_exists():
+                            return
+                        is_id_now = (var_bahasa.get() == "Bahasa Indonesia")
+                        if vv.get('user_overridden'):
+                            lbl = vv.get('lbl_cookie_status')
+                            if lbl is not None:
+                                lbl.configure(text=("Diatur manual" if is_id_now else "Manual"))
+                            return
+                        if probe_res is None:
+                            return
+                        pbutuh = probe_res.get('butuh_cookies') if isinstance(probe_res, dict) else getattr(probe_res, 'butuh_cookies', None)
+                        if pbutuh is True:
+                            src = pilih_sumber_cookies_otomatis(
+                                preferensi_terakhir=combo_browser.get(),
+                                browser_hint=(vv.get('hints') or {}).get('browser_hint', '') if isinstance(vv.get('hints'), dict) else '',
+                                cookies_file=os.path.join(CONFIG_DIR, 'cookies.txt'),
+                            )
+                            val = _map_sumber_cookies_ke_nilai_dropdown(src)
+                            vv['auto_setting'] = True
+                            vv['c_brw'].set(val)
+                            vv['auto_setting'] = False
+                        elif pbutuh is False:
+                            vv['auto_setting'] = True
+                            vv['c_brw'].set(COOKIES_VALS[0])
+                            vv['auto_setting'] = False
+                        _set_status_label_cookies(probe_res, is_id_now)
+                    except Exception:
+                        pass
+                try:
+                    preloaded_popup.after(0, _apply)
+                except Exception:
+                    pass
+            threading.Thread(target=_worker, daemon=True).start()
+    except Exception:
+        pass
+
+
+def tampilkan_popup_xdm(url_baru, referer_baru="", filename_baru="", extra_headers=None, hints=None):
     global preloaded_popup, preloaded_vars, last_popup_time
     sekarang = time.time()
     if sekarang - last_popup_time < 1.0:
@@ -4150,6 +4309,9 @@ def tampilkan_popup_xdm(url_baru, referer_baru="", filename_baru="", extra_heade
     v = preloaded_vars
     v['is_batch_setup_mode'] = False
     v['extra_headers'] = dict(extra_headers) if isinstance(extra_headers, dict) else {}
+    v['hints'] = dict(hints) if isinstance(hints, dict) else {}
+    v['user_overridden'] = False
+    v['auto_setting'] = False
     v['lbl_cap'].configure(
         text="Tautan media/berkas telah ditangkap dari peramban!" if is_id_now
         else "Media/file link captured from browser!"
@@ -4192,6 +4354,8 @@ def tampilkan_popup_xdm(url_baru, referer_baru="", filename_baru="", extra_heade
     v['v_auto'].set(var_otomasi.get()); v['v_spon'].set(var_sponsor.get())
     v['v_thmb'].set(var_thumb.get()); v['v_subs'].set(var_subs.get())
     v['toggle_fn']()
+
+    _jalankan_deteksi_cookies_popup(url_baru, referer_baru or url_baru, v.get('hints'))
 
     w_pop = 740; h_pop = 500
     preloaded_popup.geometry(_geometri_tengah_jendela(w_pop, h_pop))

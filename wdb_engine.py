@@ -12,6 +12,8 @@ import tempfile
 import subprocess
 import threading
 import urllib.parse
+import urllib.request
+import ssl
 from logging.handlers import RotatingFileHandler
 
 IS_WINDOWS = os.name == "nt"
@@ -1136,7 +1138,7 @@ def _deteksi_tahap_persiapan(b_clean, is_id=False):
     return None
 
 
-def jalankan_tugas_unduhan(item_id, cmd, target_dir, target_url, is_auto_folder, active_tasks, task_data, cb):
+def jalankan_tugas_unduhan(item_id, cmd, target_dir, target_url, is_auto_folder, active_tasks, task_data, cb, cookie_retry_done=False):
     """Mesin utama penjalan subprocess unduhan & pembaca log"""
     t_entry = task_data.setdefault(item_id, {'error': ''})
     is_id = cb['get_is_id']()
@@ -1511,6 +1513,41 @@ def jalankan_tugas_unduhan(item_id, cmd, target_dir, target_url, is_auto_folder,
                 "\n💡 [WDB TLS] Verifikasi sertifikat SSL/TLS gagal.\n"
                 "   Jika situs ini benar-benar tepercaya, aktifkan sementara 'Allow Insecure TLS' di menu Downloads.\n"
             ))
+        # AUTO-RETRY 1x DENGAN COOKIES saat gagal karena autentikasi/bot-check dan belum memakai cookies
+        _cmd_has_cookies = any(
+            (str(a).lower().startswith('--cookies') or str(a).lower().startswith('--load-cookies')
+             or str(a) == '--cookies-from-browser')
+            for a in (cmd or [])
+        )
+        _is_auth_or_bot = bool(is_auth_or_bot_error(err_now) or is_bot_check_err)
+        if (p.returncode != 0 and _is_auth_or_bot and not cookie_retry_done
+                and not _cmd_has_cookies
+                and not active_tasks.get(item_id, {}).get('canceled', False)):
+            try:
+                _src_retry = pilih_sumber_cookies_otomatis(
+                    preferensi_terakhir="",
+                    browser_hint="",
+                    cookies_file=os.path.join(CONFIG_DIR, "cookies.txt"),
+                )
+            except Exception:
+                _src_retry = "None"
+            _cmd_retry = _sisipkan_cookies_ke_cmd(cmd, _src_retry) if (_src_retry and _src_retry != "None") else None
+            if _cmd_retry:
+                t_entry['cmd'] = _cmd_retry
+                cb['ui_call'](lambda s=_src_retry: cb['append_log'](
+                    "\n🔄 [WDB Auto-Retry Cookies] Unduhan gagal karena autentikasi/bot-check. "
+                    "Mencoba ulang 1x dengan cookies: " + str(s) + "\n"
+                ))
+                return jalankan_tugas_unduhan(
+                    item_id, _cmd_retry, target_dir, target_url, is_auto_folder,
+                    active_tasks, task_data, cb, cookie_retry_done=True
+                )
+            else:
+                cb['ui_call'](lambda: cb['append_log'](
+                    "\n⚠️ [WDB Auto-Retry Cookies] Butuh cookies tapi tidak ada sumber cookies valid. "
+                    "Pilih browser atau cookies.txt secara manual.\n"
+                ))
+
         if p.returncode != 0 and not is_permanent_err and not active_tasks.get(item_id, {}).get('canceled', False):
             cmd_fallback = None
             if '--downloader' in cmd:
@@ -2397,3 +2434,435 @@ def jalankan_update_ytdlp(log_fn, on_done_err, is_id=True):
     except Exception as e:
         wdb_log.exception("Gagal memperbarui yt-dlp")
         on_done_err(False, str(e))
+
+
+class HasilDeteksiCookies(dict):
+    """Hasil deteksi kebutuhan cookies (bisa diakses sebagai atribut maupun key)."""
+
+    def __init__(self, butuh_cookies, tingkat, alasan_id, alasan_en, perlu_probe):
+        super().__init__(
+            butuh_cookies=butuh_cookies,
+            tingkat=tingkat,
+            alasan_id=alasan_id,
+            alasan_en=alasan_en,
+            perlu_probe=perlu_probe,
+        )
+        self.butuh_cookies = butuh_cookies
+        self.tingkat = tingkat
+        self.alasan_id = alasan_id
+        self.alasan_en = alasan_en
+        self.perlu_probe = perlu_probe
+
+
+_TOKEN_MANDIRI_KEYS = (
+    "Signature=", "X-Amz-Signature=", "Expires=", "Policy=", "Key-Pair-Id=",
+    "token=", "sig=", "hdntl=",
+)
+
+_HOST_CDN_LANGSUNG = (
+    "googlevideo.com", "tiktokcdn", "fbcdn.net", "cdninstagram.com",
+    "twimg.com", "akamaized.net",
+)
+
+_DOMAIN_WAJIB_LOGIN = (
+    "instagram.com", "facebook.com", "fb.watch", "threads.net", "threads.com",
+    "x.com", "twitter.com", "patreon.com", "pixiv.net", "udemy.com",
+    "linkedin.com", "bilibili.com", "bilibili.tv", "tiktok.com",
+)
+
+_PATH_AUTH = ("/private/", "/members/", "/account/", "/login", "/signin", "/auth")
+
+_NAMA_COOKIES_CF_SESI = (
+    "cf_clearance", "__cf_bm", "sessionid", "c_user", "auth_token",
+    "sessdata", "sid", "phpsessid",
+)
+
+
+def _hints_auth_signals(hints, headers):
+    cf = False
+    sesi = False
+    browser_hint = ""
+    if isinstance(hints, dict):
+        browser_hint = str(hints.get("browser_hint") or hints.get("browserHint") or "")
+        if hints.get("has_cf_cookie") or hints.get("hasCfCookie") or hints.get("has_cf"):
+            cf = True
+        if hints.get("has_session_cookie") or hints.get("hasSessionCookie") or hints.get("has_session"):
+            sesi = True
+        cn = hints.get("cookie_names") or hints.get("cookieNames")
+        if isinstance(cn, (list, tuple, set)):
+            for n in cn:
+                nl = str(n).lower()
+                if "cf_clearance" in nl or "__cf_bm" in nl:
+                    cf = True
+                if any(k in nl for k in ("session", "sess", "auth", "token", "c_user", "sessdata", "sid")):
+                    sesi = True
+        # boolean-ish fields
+        for k, v in hints.items():
+            kl = str(k).lower()
+            if isinstance(v, bool) and v:
+                if "cf" in kl:
+                    cf = True
+                if "session" in kl or "sess" in kl:
+                    sesi = True
+    if isinstance(headers, dict):
+        cookie_val = ""
+        for hk, hv in headers.items():
+            if str(hk).lower() == "cookie":
+                cookie_val = str(hv)
+            if str(hk).lower() in ("x-cf-clearance",):
+                cf = True
+        cl = cookie_val.lower()
+        for name in _NAMA_COOKIES_CF_SESI:
+            if name.lower() in cl:
+                if name.lower().startswith("cf") or name.lower() == "__cf_bm":
+                    cf = True
+                else:
+                    sesi = True
+        if "cf_clearance" in cl or "__cf_bm" in cl:
+            cf = True
+    # hints mungkin berisi string browser
+    if isinstance(hints, str):
+        browser_hint = hints
+    return cf, sesi, browser_hint
+
+
+def deteksi_kebutuhan_cookies(url, referer="", headers=None, hints=None):
+    """Deteksi otomatis kebutuhan cookies untuk sebuah URL."""
+    try:
+        url = (url or "").strip()
+        referer = (referer or "").strip()
+        low_url = url.lower()
+        host = ""
+        path = ""
+        try:
+            parsed = urllib.parse.urlparse(url)
+            host = (parsed.hostname or "").lower()
+            path = (parsed.path or "").lower()
+        except Exception:
+            host = ""
+            path = ""
+
+        cf_hint, sesi_hint, browser_hint = _hints_auth_signals(hints, headers)
+
+        # Sinyal 3: sesi/Cloudflare dari ekstensi/header
+        if cf_hint or sesi_hint:
+            return HasilDeteksiCookies(
+                butuh_cookies=True, tingkat="required",
+                alasan_id="Sesi/Cloudflare terdeteksi",
+                alasan_en="Session/Cloudflare detected",
+                perlu_probe=False,
+            )
+
+        # Sinyal 2: domain wajib login / rawan bot-check
+        is_login_domain = any(
+            host == d or host.endswith("." + d) for d in _DOMAIN_WAJIB_LOGIN
+        )
+        is_auth_path = any(p in (path + "/") for p in _PATH_AUTH) or any(p in low_url for p in ("/private/", "/members/", "/account/", "/login"))
+        # tiktok.com halaman web non-CDN (bukan cdn)
+        is_tiktok_web = ("tiktok.com" in low_url) and ("tiktokcdn" not in low_url) and ("/video/tos" not in low_url)
+
+        if is_login_domain or is_auth_path:
+            # strict domains -> required, lainnya -> recommended
+            strict = any(host == d or host.endswith("." + d) for d in (
+                "instagram.com", "facebook.com", "fb.watch", "threads.net", "threads.com",
+                "x.com", "twitter.com", "patreon.com", "pixiv.net", "udemy.com", "linkedin.com",
+            ))
+            tingkat = "required" if strict else "recommended"
+            return HasilDeteksiCookies(
+                butuh_cookies=True, tingkat=tingkat,
+                alasan_id="Domain wajib login",
+                alasan_en="Login required domain",
+                perlu_probe=False,
+            )
+
+        # Sinyal 1: token CDN mandiri
+        has_token = any(k.lower() in low_url for k in _TOKEN_MANDIRI_KEYS)
+        is_cdn_host = any(h in (host + " " + low_url) for h in _HOST_CDN_LANGSUNG)
+        if (has_token or is_cdn_host) and not (cf_hint or sesi_hint):
+            return HasilDeteksiCookies(
+                butuh_cookies=False, tingkat="none",
+                alasan_id="Token CDN mandiri",
+                alasan_en="Independent CDN token",
+                perlu_probe=False,
+            )
+
+        # YouTube publik biasa -> tidak picu bot-check ekstra
+        if "youtube.com" in low_url or "youtu.be" in low_url:
+            return HasilDeteksiCookies(
+                butuh_cookies=False, tingkat="none",
+                alasan_id="Tautan publik",
+                alasan_en="Public link",
+                perlu_probe=False,
+            )
+
+        # Sinyal 4: URL umum ambigu
+        if low_url.startswith("http://") or low_url.startswith("https://"):
+            return HasilDeteksiCookies(
+                butuh_cookies=False, tingkat="checking",
+                alasan_id="Perlu pemeriksaan",
+                alasan_en="Needs check",
+                perlu_probe=True,
+            )
+
+        return HasilDeteksiCookies(
+            butuh_cookies=None, tingkat="none",
+            alasan_id="", alasan_en="",
+            perlu_probe=False,
+        )
+    except Exception:
+        return HasilDeteksiCookies(
+            butuh_cookies=None, tingkat="none",
+            alasan_id="", alasan_en="",
+            perlu_probe=False,
+        )
+
+
+def probe_kebutuhan_cookies_async(url, referer="", headers=None, allow_insecure_tls=False, timeout=3.5):
+    """Probe ringan (GET Range) untuk menentukan kebutuhan cookies. Tidak boleh crash."""
+    try:
+        url = (url or "").strip()
+        referer = (referer or "").strip()
+        ctx = None
+        if allow_insecure_tls:
+            try:
+                ctx = ssl._create_unverified_context()
+            except Exception:
+                ctx = None
+
+        req = urllib.request.Request(url, method="GET")
+        req.add_header("Range", "bytes=0-0")
+        req.add_header("User-Agent", "Mozilla/5.0 (compatible; WDBProbe/1.0)")
+        if referer:
+            req.add_header("Referer", referer)
+        if isinstance(headers, dict):
+            for hk, hv in headers.items():
+                try:
+                    req.add_header(str(hk), str(hv))
+                except Exception:
+                    pass
+
+        final_url = url
+        status = 0
+        resp_headers = {}
+        body_snippet = ""
+        try:
+            with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
+                status = getattr(resp, "status", None) or resp.getcode()
+                final_url = resp.geturl() or url
+                try:
+                    resp_headers = dict(resp.headers)
+                except Exception:
+                    resp_headers = {}
+                try:
+                    chunk = resp.read(4096)
+                    body_snippet = chunk.decode("utf-8", errors="ignore")
+                except Exception:
+                    body_snippet = ""
+        except urllib.error.HTTPError as e:
+            status = e.code
+            try:
+                final_url = e.geturl() or url
+            except Exception:
+                final_url = url
+            try:
+                resp_headers = dict(e.headers) if e.headers else {}
+            except Exception:
+                resp_headers = {}
+            try:
+                body_snippet = e.read(4096).decode("utf-8", errors="ignore")
+            except Exception:
+                body_snippet = ""
+        except Exception:
+            # coba fallback tanpa context issues: kembalikan None (checking)
+            return HasilDeteksiCookies(
+                butuh_cookies=None, tingkat="checking",
+                alasan_id="Gangguan jaringan",
+                alasan_en="Network error",
+                perlu_probe=False,
+            )
+
+        cf_mitigated = ""
+        for hk, hv in (resp_headers or {}).items():
+            if str(hk).lower() == "cf-mitigated":
+                cf_mitigated = str(hv)
+        body_low = (body_snippet or "").lower()
+        final_low = (final_url or "").lower()
+
+        butuh = False
+        if status in (401, 403):
+            butuh = True
+        if "challenge" in cf_mitigated.lower():
+            butuh = True
+        if any(seg in final_low for seg in ("/login", "/signin", "/auth")) and final_low != url.lower():
+            butuh = True
+        if "just a moment" in body_low:
+            butuh = True
+
+        if butuh:
+            return HasilDeteksiCookies(
+                butuh_cookies=True, tingkat="required",
+                alasan_id="Server menolak tanpa cookies",
+                alasan_en="Server rejected without cookies",
+                perlu_probe=False,
+            )
+
+        if status in (200, 206):
+            # jika halaman HTML login saat url mengarah ke berkas -> butuh cookies
+            if "text/html" in str(resp_headers.get("Content-Type", "")).lower() and "just a moment" in body_low:
+                return HasilDeteksiCookies(
+                    butuh_cookies=True, tingkat="required",
+                    alasan_id="Challenge terdeteksi",
+                    alasan_en="Challenge detected",
+                    perlu_probe=False,
+                )
+            return HasilDeteksiCookies(
+                butuh_cookies=False, tingkat="none",
+                alasan_id="Akses OK tanpa cookies",
+                alasan_en="Access OK without cookies",
+                perlu_probe=False,
+            )
+
+        return HasilDeteksiCookies(
+            butuh_cookies=None, tingkat="checking",
+            alasan_id="Status tidak dikenal",
+            alasan_en="Unknown status",
+            perlu_probe=False,
+        )
+    except Exception:
+        return HasilDeteksiCookies(
+            butuh_cookies=None, tingkat="checking",
+            alasan_id="Gangguan jaringan",
+            alasan_en="Network error",
+            perlu_probe=False,
+        )
+
+
+def _browser_terpasang(nama):
+    nama = (nama or "").lower()
+    kandidat = {
+        "brave": ("brave-browser", "brave"),
+        "chrome": ("google-chrome", "chrome", "google-chrome-stable"),
+        "firefox": ("firefox",),
+        "edge": ("microsoft-edge", "msedge", "edge"),
+        "chromium": ("chromium", "chromium-browser"),
+    }.get(nama, (nama,))
+    for b in kandidat:
+        if shutil.which(b):
+            return True
+    # windows paths
+    if IS_WINDOWS:
+        paths = {
+            "brave": (r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",),
+            "chrome": (r"C:\Program Files\Google\Chrome\Application\chrome.exe",),
+            "edge": (r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",),
+            "firefox": (r"C:\Program Files\Mozilla Firefox\firefox.exe",),
+            "chromium": (r"C:\Program Files\Chromium\Application\chrome.exe",),
+        }.get(nama, ())
+        for p in paths:
+            if os.path.isfile(p):
+                return True
+    return False
+
+
+def pilih_sumber_cookies_otomatis(preferensi_terakhir="", browser_hint="", cookies_file=""):
+    """Pilih sumber cookies terbaik yang valid di perangkat saat ini."""
+    try:
+        # 1. cookies_file jika ada dan valid
+        if cookies_file and os.path.isfile(cookies_file) and os.path.getsize(cookies_file) > 0:
+            return cookies_file
+        # 2. preferensi_terakhir jika bukan None
+        pt = (preferensi_terakhir or "").strip()
+        if pt and pt.lower() not in ("", "none", "tidak pakai"):
+            if os.path.isfile(pt) and os.path.getsize(pt) > 0:
+                return pt
+            pl = pt.lower()
+            if pl in ("firefox", "chrome", "brave", "edge", "chromium"):
+                if _browser_terpasang(pl):
+                    return pt.capitalize() if pl != "chromium" else "Chrome"
+            # coba file cookies.txt default
+        # 3. browser_hint dari ekstensi
+        bh = (browser_hint or "").lower()
+        for b in ("brave", "chrome", "firefox", "edge", "chromium"):
+            if b in bh and _browser_terpasang(b):
+                return "Brave" if b == "brave" else ("Chrome" if b in ("chrome", "chromium") else ("Firefox" if b == "firefox" else "Edge"))
+        # 4. deteksi browser terpasang
+        for b in ("brave", "chrome", "firefox", "edge", "chromium"):
+            if _browser_terpasang(b):
+                if b == "brave":
+                    return "Brave"
+                if b in ("chrome", "chromium"):
+                    return "Chrome"
+                if b == "firefox":
+                    return "Firefox"
+                if b == "edge":
+                    return "Edge"
+        # 5. cookies.txt default
+        default_cf = os.path.join(CONFIG_DIR, "cookies.txt")
+        if os.path.isfile(default_cf) and os.path.getsize(default_cf) > 0:
+            return default_cf
+        return "None"
+    except Exception:
+        return "None"
+
+
+def is_auth_or_bot_error(err_text):
+    low = (err_text or "").lower()
+    if not low:
+        return False
+    indikator = (
+        "401", "403", "sign in to confirm", "not a bot", "login required",
+        "cookies", "confirm your age", "private video", "members-only",
+        "confirm you’re not a bot", "confirm you're not a bot",
+    )
+    return any(k in low for k in indikator)
+
+
+# alias
+is_auth_or_bot = is_auth_or_bot_error
+
+
+def _sisipkan_cookies_ke_cmd(cmd, source):
+    """Menyisipkan argumen cookies ke cmd (yt-dlp/aria2) tanpa menyimpan nilai mentah."""
+    try:
+        if not cmd:
+            return None
+        cmd = list(cmd)
+        src = str(source or "").strip()
+        low = src.lower()
+        is_file = os.path.isfile(src)
+        # tentukan posisi sisip (sebelum URL terakhir)
+        insert_at = len(cmd) - 1 if cmd else 0
+        if insert_at < 0:
+            insert_at = 0
+
+        is_aria2 = os.path.basename(str(cmd[0])).lower().startswith("aria2")
+        if is_aria2:
+            if is_file:
+                if not any(str(a).lower().startswith("--load-cookies") for a in cmd):
+                    cmd.insert(insert_at, "--load-cookies=" + src)
+                return cmd
+            return None
+
+        # yt-dlp
+        if low in ("firefox", "chrome", "brave", "edge", "chromium"):
+            bname = low
+            if bname == "chromium":
+                bname = "chrome"
+            if "--cookies-from-browser" not in cmd:
+                cmd[insert_at:insert_at] = ["--cookies-from-browser", bname]
+            return cmd
+        if is_file or "file" in low or low.endswith(".txt"):
+            cpath = src if is_file else os.path.join(CONFIG_DIR, "cookies.txt")
+            if os.path.isfile(cpath):
+                if "--cookies" not in cmd:
+                    cmd[insert_at:insert_at] = ["--cookies", cpath]
+                return cmd
+        # fallback: coba cookies.txt default
+        default_cf = os.path.join(CONFIG_DIR, "cookies.txt")
+        if os.path.isfile(default_cf):
+            if "--cookies" not in cmd:
+                cmd[insert_at:insert_at] = ["--cookies", default_cf]
+            return cmd
+        return None
+    except Exception:
+        return None

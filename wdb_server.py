@@ -506,7 +506,7 @@ def mulai_server_ekstensi(on_download_req, on_focus_req, on_quit_req, is_url_act
             self.end_headers()
             self.wfile.write(pesan)
 
-        def _proses_download_req(self, url, referer="", filename="", extra_headers=None):
+        def _proses_download_req(self, url, referer="", filename="", extra_headers=None, hints=None):
             if not isinstance(url, str) or not url.lower().startswith(("http://", "https://")):
                 self.send_response(400)
                 self._kirim_cors()
@@ -528,7 +528,7 @@ def mulai_server_ekstensi(on_download_req, on_focus_req, on_quit_req, is_url_act
                 return
 
             clean_hdrs = _bersihkan_headers(extra_headers)
-            on_download_req(url, referer or "", filename or "", clean_hdrs)
+            on_download_req(url, referer or "", filename or "", clean_hdrs, hints or {})
             self.send_response(200)
             self._kirim_cors()
             self.end_headers()
@@ -577,7 +577,48 @@ def mulai_server_ekstensi(on_download_req, on_focus_req, on_quit_req, is_url_act
                 referer = data.get('referer', '')
                 filename = data.get('filename', '')
                 headers_dict = data.get('headers', {})
-                self._proses_download_req(url, referer, filename, headers_dict)
+
+                # Ekstrak hint ringan non-sensitif (tanpa cookie mentah)
+                hints = {}
+                if isinstance(data.get('hints'), dict):
+                    hints.update(data.get('hints'))
+                for k in ('browser_hint', 'has_cf_cookie', 'has_session_cookie', 'cookie_names'):
+                    if k in data:
+                        hints[k] = data.get(k)
+                # browser_hint dari Origin/UA
+                ua_hdr = self.headers.get('User-Agent', '')
+                origin_hdr = self.headers.get('Origin', '') or self.headers.get('Referer', '')
+                if 'browser_hint' not in hints or not hints.get('browser_hint'):
+                    low = (ua_hdr + ' ' + origin_hdr).lower()
+                    bh = ''
+                    if 'brave' in low:
+                        bh = 'brave'
+                    elif 'firefox' in low:
+                        bh = 'firefox'
+                    elif 'edg' in low or 'edge' in low:
+                        bh = 'edge'
+                    elif 'chrome' in low:
+                        bh = 'chrome'
+                    elif 'chromium' in low:
+                        bh = 'chromium'
+                    hints['browser_hint'] = bh
+                # normalisasi boolean cf/session dari cookie_names bila ada
+                cn = hints.get('cookie_names')
+                if isinstance(cn, (list, tuple, set)):
+                    cf = any('cf_clearance' in str(n).lower() or '__cf_bm' in str(n).lower() for n in cn)
+                    ses = any(any(k in str(n).lower() for k in ('session', 'sess', 'auth', 'token', 'c_user', 'sessdata', 'sid')) for n in cn)
+                    hints.setdefault('has_cf_cookie', cf)
+                    hints.setdefault('has_session_cookie', ses)
+                # pastikan boolean
+                hints['has_cf_cookie'] = bool(hints.get('has_cf_cookie', False))
+                hints['has_session_cookie'] = bool(hints.get('has_session_cookie', False))
+
+                # jangan simpan cookie mentah: buang field sensitif jika ada
+                for bad in ('cookies', 'cookie', 'Cookie', 'authorization', 'Authorization'):
+                    hints.pop(bad, None)
+                    data.pop(bad, None)
+
+                self._proses_download_req(url, referer, filename, headers_dict, hints)
                 return
 
             self.send_response(404)
@@ -603,7 +644,20 @@ def mulai_server_ekstensi(on_download_req, on_focus_req, on_quit_req, is_url_act
                     url = query['url'][0]
                     referer = query['referer'][0] if 'referer' in query else ""
                     filename = query['filename'][0] if 'filename' in query else ""
-                    self._proses_download_req(url, referer, filename, {})
+                    ua_hdr = self.headers.get('User-Agent', '')
+                    low = ua_hdr.lower()
+                    bh = ''
+                    if 'brave' in low:
+                        bh = 'brave'
+                    elif 'firefox' in low:
+                        bh = 'firefox'
+                    elif 'edg' in low or 'edge' in low:
+                        bh = 'edge'
+                    elif 'chrome' in low:
+                        bh = 'chrome'
+                    elif 'chromium' in low:
+                        bh = 'chromium'
+                    self._proses_download_req(url, referer, filename, {}, {'browser_hint': bh})
                     return
             elif parsed.path == '/focus':
                 if not self._kontrol_lokal_valid():
