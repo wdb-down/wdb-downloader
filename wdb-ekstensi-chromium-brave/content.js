@@ -1343,3 +1343,32 @@ setInterval(() => {
         }
     }
 }, 2000);
+
+// === Deteksi browser_hint (non-sensitif) ===
+// Deteksi Brave di content script (konteks halaman) karena navigator.brave?.isBrave()
+// sering hanya tersedia di sini, bukan di service worker MV3. Hasilnya disimpan ke
+// chrome.storage.local (cache ringan) agar service worker selalu mengenali "brave".
+if (window === window.top) {
+    (async () => {
+        try {
+            let hint = "";
+            if (navigator.brave && typeof navigator.brave.isBrave === "function") {
+                try { if (await navigator.brave.isBrave()) hint = "brave"; } catch (e) {}
+            }
+            if (!hint) {
+                const ua = navigator.userAgent || "";
+                const brands = (navigator.userAgentData && Array.isArray(navigator.userAgentData.brands))
+                    ? navigator.userAgentData.brands.map(b => b.brand).join(" ") : "";
+                const low = (brands + " " + ua).toLowerCase();
+                if (low.includes("firefox")) hint = "firefox";
+                else if (low.includes("edg") || low.includes("edge")) hint = "edge";
+                else if (low.includes("opr") || low.includes("opera")) hint = "opera";
+                else if (low.includes("vivaldi")) hint = "vivaldi";
+                else if (low.includes("chromium")) hint = "chromium";
+                else hint = "chrome";
+            }
+            try { chrome.storage.local.set({ wdb_browser_hint: hint }, () => { void chrome.runtime.lastError; }); } catch (e) {}
+            try { chrome.runtime.sendMessage({ aksi: "wdb_set_browser_hint", hint: hint }, () => { void chrome.runtime.lastError; }); } catch (e) {}
+        } catch (e) {}
+    })();
+}

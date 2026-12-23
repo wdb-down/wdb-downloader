@@ -2,6 +2,109 @@ const DEFAULT_EXTS = 'm3u8, mp4, mkv, webm, ts, mp3, m4a, flac, wav, zip, rar, 7
 let recentDownloads = new Set();
 let canceledIds = new Set(); // Perekam ID unduhan yang sudah dibatalkan
 
+// Cache ringan browser_hint (diisi oleh content script / storage) agar service worker
+// MV3 tetap mengenali Brave secara akurat tanpa membaca cookie mentah.
+let _cachedBrowserHint = "";
+try {
+    chrome.storage.local.get("wdb_browser_hint", (res) => {
+        void chrome.runtime.lastError;
+        if (res && typeof res.wdb_browser_hint === "string" && res.wdb_browser_hint) {
+            _cachedBrowserHint = res.wdb_browser_hint;
+        }
+    });
+} catch (e) {}
+
+function _deteksiBrowserHintFallback() {
+    try {
+        const uaData = navigator.userAgentData;
+        const brands = (uaData && Array.isArray(uaData.brands)) ? uaData.brands.map(b => b.brand).join(" ") : "";
+        const ua = navigator.userAgent || "";
+        const low = (brands + " " + ua).toLowerCase();
+        if (low.includes("brave")) return "brave";
+        if (low.includes("firefox")) return "firefox";
+        if (low.includes("edg") || low.includes("edge")) return "edge";
+        if (low.includes("opr") || low.includes("opera")) return "opera";
+        if (low.includes("vivaldi")) return "vivaldi";
+        if (low.includes("chromium")) return "chromium";
+        return "chrome";
+    } catch (e) {
+        return "chrome";
+    }
+}
+
+function _browserHint() {
+    if (_cachedBrowserHint) return _cachedBrowserHint;
+    return _deteksiBrowserHintFallback();
+}
+
+const _CF_COOKIE_NAMES = ["cf_clearance", "__cf_bm", "cf_chl_2", "cf_chl_prog", "cf_chl_rc_ni"];
+const _SESSION_COOKIE_NAMES = ["sessionid", "c_user", "xs", "auth_token", "ct0", "sessdata", "bili_jct", "sid", "ssid", "hsid", "login_info", "phpsessid", "jsessionid", "connect.sid", "ds_user_id", "_twitter_sess", "li_at", "patreon_session"];
+
+function _ambilCookiesPromise(urlAmbil) {
+    return new Promise((resolve) => {
+        try {
+            if (!chrome.cookies || typeof chrome.cookies.getAll !== "function" || !urlAmbil) {
+                resolve([]);
+                return;
+            }
+            let selesai = false;
+            const finish = (cookies) => {
+                if (selesai) return;
+                selesai = true;
+                resolve(Array.isArray(cookies) ? cookies : []);
+            };
+            try {
+                const ret = chrome.cookies.getAll({ url: urlAmbil }, (cookies) => {
+                    void chrome.runtime.lastError;
+                    finish(cookies);
+                });
+                if (ret && typeof ret.then === "function") {
+                    ret.then(finish, () => finish([]));
+                }
+            } catch (e) {
+                finish([]);
+            }
+            // Batas keras agar pembacaan DB cookie tidak menahan pengiriman ke WDB.
+            setTimeout(() => finish([]), 75);
+        } catch (e) {
+            resolve([]);
+        }
+    });
+}
+
+function detectCookieHints(url, tabUrl) {
+    const result = { has_cf_cookie: false, has_session_cookie: false };
+    const urls = [];
+    if (url) urls.push(url);
+    if (tabUrl && tabUrl !== url) {
+        try {
+            if (!url || new URL(tabUrl).host !== new URL(url).host) urls.push(tabUrl);
+        } catch (e) {
+            urls.push(tabUrl);
+        }
+    }
+    if (urls.length === 0) return Promise.resolve(result);
+
+    const kerja = Promise.all(urls.map((u) => _ambilCookiesPromise(u))).then((semuaCookies) => {
+        for (const cookies of semuaCookies) {
+            if (!Array.isArray(cookies)) continue;
+            for (const c of cookies) {
+                if (!c || !c.name) continue;
+                const n = String(c.name).toLowerCase();
+                if (_CF_COOKIE_NAMES.indexOf(n) !== -1) result.has_cf_cookie = true;
+                if (_SESSION_COOKIE_NAMES.indexOf(n) !== -1) result.has_session_cookie = true;
+            }
+        }
+        return result;
+    }).catch(() => result);
+
+    // Hard timeout 80 ms; fallback aman ke false jika browser sedang sibuk.
+    const batas = new Promise((resolve) => {
+        setTimeout(() => resolve(result), 80);
+    });
+    return Promise.race([kerja, batas]);
+}
+
 // ============================================================
 // KOMPATIBILITAS CHROME / EDGE / BRAVE / FIREFOX
 // Firefox MV3 memakai gaya callback dan tidak mengembalikan Promise
@@ -235,10 +338,16 @@ function _adalahUrlVirtualPlayer(rawUrl) {
   return u.includes("#mp4/r2/") || (u.includes("storage.googleapis.com/mediastorage/") && u.includes("maxchunksize="));
 }
 
-function kirimKeWDB(url, referer = "", filename = "", headers = null) {
+async function kirimKeWDB(url, referer = "", filename = "", headers = null) {
   const effHeaders = (headers && typeof headers === "object" && Object.keys(headers).length > 0)
     ? headers
     : (capturedRequestHeaders.get(url) || {});
+  const cookieHints = await detectCookieHints(url, referer);
+  const hints = {
+    browser_hint: _browserHint(),
+    has_cf_cookie: cookieHints.has_cf_cookie,
+    has_session_cookie: cookieHints.has_session_cookie
+  };
   fetch("http://127.0.0.1:6868/download", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -246,7 +355,8 @@ function kirimKeWDB(url, referer = "", filename = "", headers = null) {
       url: url,
       referer: referer || "",
       filename: filename || "",
-      headers: effHeaders
+      headers: effHeaders,
+      hints: hints
     })
   }).catch(() => console.log("WDB belum berjalan"));
 }
@@ -758,6 +868,15 @@ function _tangkapStreamEpisodeBatch(streamUrl, refererUrl, meta = {}) {
 }
 
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+    if (request.aksi === "wdb_set_browser_hint") {
+        if (request.hint && typeof request.hint === "string") {
+            const h = request.hint.toLowerCase();
+            _cachedBrowserHint = h;
+            try { chrome.storage.local.set({ wdb_browser_hint: h }, () => { void chrome.runtime.lastError; }); } catch (e) {}
+        }
+        sendResponse({ ok: true });
+        return true;
+    }
     if (request.aksi === "kirim_ke_wdb") {
         sessionReadyPromise.then(() => {
             kirimKeWDB(request.url, request.referer, request.filename, request.headers || null);
@@ -1049,6 +1168,12 @@ async function _kirimInterceptKeWDB(downloadItem, targetUrl) {
     const ctrl = new AbortController();
     const tId = setTimeout(() => ctrl.abort(), 1500);
     try {
+        const cookieHints = await detectCookieHints(targetUrl, referer);
+        const hints = {
+            browser_hint: _browserHint(),
+            has_cf_cookie: cookieHints.has_cf_cookie,
+            has_session_cookie: cookieHints.has_session_cookie
+        };
         const response = await fetch("http://127.0.0.1:6868/download", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -1058,7 +1183,8 @@ async function _kirimInterceptKeWDB(downloadItem, targetUrl) {
                 referer: referer || "",
                 // Firefox memberi path lengkap di onCreated; kirim nama file saja
                 filename: (downloadItem.filename || "").split(/[\\/]/).pop() || "",
-                headers: headers
+                headers: headers,
+                hints: hints
             })
         });
         if (response.ok) {

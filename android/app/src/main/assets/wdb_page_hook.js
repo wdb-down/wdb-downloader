@@ -456,6 +456,164 @@
 
     window.__WDB_RESCAN__ = _scanDomVideosAndEpisodes;
 
+    // ---------------------------------------------------------------------------
+    // YouTube SPA sync: history hooks, title extraction, canonical reporting
+    // ---------------------------------------------------------------------------
+    const _isYouTube = /(^|\.)youtube\.com$/.test(_wdbHost) || _wdbHost === "youtu.be";
+
+    function _ytVideoId() {
+        try {
+            const u = new URL(window.location.href);
+            if (u.hostname.indexOf("youtu.be") >= 0) {
+                const seg = u.pathname.replace(/^\/+/, "").split("/")[0];
+                return seg || null;
+            }
+            let m = u.pathname.match(/\/shorts\/([A-Za-z0-9_-]+)/);
+            if (m) return m[1];
+            m = u.pathname.match(/\/live\/([A-Za-z0-9_-]+)/);
+            if (m) return m[1];
+            m = u.pathname.match(/\/embed\/([A-Za-z0-9_-]+)/);
+            if (m) return m[1];
+            return u.searchParams.get("v");
+        } catch (e) {
+            return null;
+        }
+    }
+
+    function _ytCleanTitle(raw) {
+        if (raw == null) return "";
+        let t = String(raw).trim();
+        t = t.replace(/^\(\d+\)\s*/, "");
+        t = t.replace(/\s*[-–—]\s*YouTube\s*$/i, "");
+        t = t.trim();
+        if (!t || t.toLowerCase() === "youtube") return "";
+        return t;
+    }
+
+    function _ytExtractTitle(videoId) {
+        // 1. mediaSession
+        try {
+            const ms = navigator.mediaSession && navigator.mediaSession.metadata;
+            if (ms && ms.title) {
+                const c = _ytCleanTitle(ms.title);
+                if (c) return c;
+            }
+        } catch (e) {}
+        // 2. DOM selectors
+        const selectors = [
+            "h2.slim-video-information-title",
+            "ytm-slim-video-information-renderer h2",
+            ".slim-video-information-title .yt-core-attributed-string",
+            "ytm-reel-player-header-renderer h2",
+            "ytd-watch-metadata h1 yt-formatted-string",
+            "h1.ytd-watch-metadata"
+        ];
+        for (let i = 0; i < selectors.length; i++) {
+            try {
+                const el = document.querySelector(selectors[i]);
+                const txt = el ? (el.textContent || el.innerText || "") : "";
+                const c = _ytCleanTitle(txt);
+                if (c) return c;
+            } catch (e) {}
+        }
+        // 3. ytInitialPlayerResponse (only if videoId matches)
+        try {
+            const ipr = window.ytInitialPlayerResponse;
+            const vd = ipr && ipr.videoDetails;
+            if (vd && vd.title) {
+                if (!videoId || !vd.videoId || vd.videoId === videoId) {
+                    const c = _ytCleanTitle(vd.title);
+                    if (c) return c;
+                }
+            }
+        } catch (e) {}
+        // 4. document.title
+        const c = _ytCleanTitle(document.title || "");
+        if (c) return c;
+        return "";
+    }
+
+    function _ytReport() {
+        if (!_isYouTube) return;
+        const vid = _ytVideoId();
+        if (!vid) return;
+        const title = _ytExtractTitle(vid);
+        _notifyBridge("onYouTubeVideo", {
+            videoId: vid,
+            pageUrl: window.location.href,
+            title: title
+        });
+    }
+
+    function _ytInstallHistoryHooks() {
+        if (window.__WDB_YT_HOOKS__) return;
+        window.__WDB_YT_HOOKS__ = true;
+        const wrap = function (orig) {
+            return function () {
+                const r = orig.apply(this, arguments);
+                setTimeout(_ytReport, 0);
+                setTimeout(_ytReport, 300);
+                setTimeout(_ytReport, 1000);
+                return r;
+            };
+        };
+        try { history.pushState = wrap(history.pushState); } catch (e) {}
+        try { history.replaceState = wrap(history.replaceState); } catch (e) {}
+        window.addEventListener("popstate", function () {
+            setTimeout(_ytReport, 0);
+            setTimeout(_ytReport, 300);
+            setTimeout(_ytReport, 1000);
+        });
+        window.addEventListener("yt-navigate-finish", function () {
+            setTimeout(_ytReport, 0);
+            setTimeout(_ytReport, 300);
+            setTimeout(_ytReport, 1000);
+        });
+        window.addEventListener("yt-page-data-updated", function () {
+            setTimeout(_ytReport, 0);
+            setTimeout(_ytReport, 300);
+            setTimeout(_ytReport, 1000);
+        });
+    }
+
+    function _ytStartObserver() {
+        if (window.__WDB_YT_OBS__) return;
+        window.__WDB_YT_OBS__ = true;
+        let lastTitle = "";
+        const tryReport = function () {
+            const vid = _ytVideoId();
+            if (!vid) return;
+            const t = _ytExtractTitle(vid);
+            if (t && t !== lastTitle) {
+                lastTitle = t;
+                _ytReport();
+            }
+        };
+        try {
+            const obs = new MutationObserver(function () { tryReport(); });
+            obs.observe(document.documentElement || document.body, { childList: true, subtree: true });
+        } catch (e) {}
+        document.addEventListener("loadedmetadata", function (e) {
+            if (e && e.target && e.target.tagName === "VIDEO") {
+                setTimeout(_ytReport, 0);
+            }
+        }, true);
+        document.addEventListener("play", function (e) {
+            if (e && e.target && e.target.tagName === "VIDEO") {
+                setTimeout(_ytReport, 0);
+            }
+        }, true);
+    }
+
+    window.__WDB_YOUTUBE_SYNC__ = _ytReport;
+
+    if (_isYouTube) {
+        _ytInstallHistoryHooks();
+        _ytStartObserver();
+        setTimeout(_ytReport, 500);
+        setTimeout(_ytReport, 1500);
+    }
+
     if (document.readyState === "loading") {
         document.addEventListener("DOMContentLoaded", () => setTimeout(_scanDomVideosAndEpisodes, 400));
     } else {

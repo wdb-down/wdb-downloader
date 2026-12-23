@@ -444,6 +444,67 @@ if __name__ == "__main__":
     return tray_proc is not None
 
 
+def ekstrak_hints_ekstensi(data, ua_hdr="", origin_hdr=""):
+    """Ekstrak hint non-sensitif dari payload ekstensi; prioritaskan field eksplisit.
+
+    Tidak pernah membaca/mencatat nilai cookie mentah. Hanya boolean flag dan
+    nama browser standar yang diteruskan.
+    """
+    hints = {}
+    if isinstance(data, dict):
+        if isinstance(data.get('hints'), dict):
+            hints.update(data.get('hints'))
+        for k in ('browser_hint', 'has_cf_cookie', 'has_session_cookie', 'cookie_names'):
+            if k in data:
+                hints[k] = data.get(k)
+
+    # buang field sensitif (cookie mentah) jika ada
+    for bad in ('cookies', 'cookie', 'Cookie', 'authorization', 'Authorization', 'raw_cookie', 'rawCookie'):
+        hints.pop(bad, None)
+        if isinstance(data, dict):
+            data.pop(bad, None)
+
+    # browser_hint standar: prioritaskan eksplisit dari payload
+    _STD_BROWSER = {"brave", "chrome", "chromium", "firefox", "edge", "opera", "vivaldi"}
+    bh = ""
+    if isinstance(hints.get('browser_hint'), str) and hints.get('browser_hint').strip().lower() in _STD_BROWSER:
+        bh = hints.get('browser_hint').strip().lower()
+    if not bh:
+        low = ((ua_hdr or "") + " " + (origin_hdr or "")).lower()
+        if 'brave' in low:
+            bh = 'brave'
+        elif 'firefox' in low:
+            bh = 'firefox'
+        elif 'edg' in low or 'edge' in low:
+            bh = 'edge'
+        elif 'opr' in low or 'opera' in low:
+            bh = 'opera'
+        elif 'vivaldi' in low:
+            bh = 'vivaldi'
+        elif 'chromium' in low:
+            bh = 'chromium'
+        elif 'chrome' in low:
+            bh = 'chrome'
+    hints['browser_hint'] = bh
+
+    # normalisasi boolean cf/session dari cookie_names bila ada (hanya nama)
+    cn = hints.get('cookie_names')
+    if isinstance(cn, (list, tuple, set)):
+        cf = any('cf_clearance' in str(n).lower() or '__cf_bm' in str(n).lower() for n in cn)
+        ses = any(any(k in str(n).lower() for k in ('session', 'sess', 'auth', 'token', 'c_user', 'sessdata', 'sid')) for n in cn)
+        if 'has_cf_cookie' not in hints or hints.get('has_cf_cookie') is None:
+            hints['has_cf_cookie'] = cf
+        if 'has_session_cookie' not in hints or hints.get('has_session_cookie') is None:
+            hints['has_session_cookie'] = ses
+    # pastikan boolean
+    hints['has_cf_cookie'] = bool(hints.get('has_cf_cookie', False))
+    hints['has_session_cookie'] = bool(hints.get('has_session_cookie', False))
+    # pastikan tidak ada field sensitif tersisa
+    for bad in ('cookies', 'cookie', 'Cookie', 'authorization', 'Authorization'):
+        hints.pop(bad, None)
+    return hints
+
+
 def mulai_server_ekstensi(on_download_req, on_focus_req, on_quit_req, is_url_active_fn):
     def _bersihkan_headers(raw_hdrs):
         clean = {}
@@ -578,45 +639,9 @@ def mulai_server_ekstensi(on_download_req, on_focus_req, on_quit_req, is_url_act
                 filename = data.get('filename', '')
                 headers_dict = data.get('headers', {})
 
-                # Ekstrak hint ringan non-sensitif (tanpa cookie mentah)
-                hints = {}
-                if isinstance(data.get('hints'), dict):
-                    hints.update(data.get('hints'))
-                for k in ('browser_hint', 'has_cf_cookie', 'has_session_cookie', 'cookie_names'):
-                    if k in data:
-                        hints[k] = data.get(k)
-                # browser_hint dari Origin/UA
                 ua_hdr = self.headers.get('User-Agent', '')
                 origin_hdr = self.headers.get('Origin', '') or self.headers.get('Referer', '')
-                if 'browser_hint' not in hints or not hints.get('browser_hint'):
-                    low = (ua_hdr + ' ' + origin_hdr).lower()
-                    bh = ''
-                    if 'brave' in low:
-                        bh = 'brave'
-                    elif 'firefox' in low:
-                        bh = 'firefox'
-                    elif 'edg' in low or 'edge' in low:
-                        bh = 'edge'
-                    elif 'chrome' in low:
-                        bh = 'chrome'
-                    elif 'chromium' in low:
-                        bh = 'chromium'
-                    hints['browser_hint'] = bh
-                # normalisasi boolean cf/session dari cookie_names bila ada
-                cn = hints.get('cookie_names')
-                if isinstance(cn, (list, tuple, set)):
-                    cf = any('cf_clearance' in str(n).lower() or '__cf_bm' in str(n).lower() for n in cn)
-                    ses = any(any(k in str(n).lower() for k in ('session', 'sess', 'auth', 'token', 'c_user', 'sessdata', 'sid')) for n in cn)
-                    hints.setdefault('has_cf_cookie', cf)
-                    hints.setdefault('has_session_cookie', ses)
-                # pastikan boolean
-                hints['has_cf_cookie'] = bool(hints.get('has_cf_cookie', False))
-                hints['has_session_cookie'] = bool(hints.get('has_session_cookie', False))
-
-                # jangan simpan cookie mentah: buang field sensitif jika ada
-                for bad in ('cookies', 'cookie', 'Cookie', 'authorization', 'Authorization'):
-                    hints.pop(bad, None)
-                    data.pop(bad, None)
+                hints = ekstrak_hints_ekstensi(data, ua_hdr, origin_hdr)
 
                 self._proses_download_req(url, referer, filename, headers_dict, hints)
                 return
@@ -679,6 +704,10 @@ def mulai_server_ekstensi(on_download_req, on_focus_req, on_quit_req, is_url_act
                 return
             self.send_response(404)
             self.end_headers()
+
+        def address_string(self):
+            # Hindari reverse-DNS lookup (socket.getfqdn) yang bisa memperlambat respons.
+            return self.client_address[0] if self.client_address else "-"
 
         def log_message(self, format, *args):
             pass

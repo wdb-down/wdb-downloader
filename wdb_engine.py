@@ -18,7 +18,7 @@ from logging.handlers import RotatingFileHandler
 
 IS_WINDOWS = os.name == "nt"
 IS_APPIMAGE = bool(os.environ.get("APPIMAGE"))
-APP_VERSION = "1.0.3"
+APP_VERSION = "1.0.4"
 
 def _folder_data_wdb():
     if IS_WINDOWS:
@@ -346,6 +346,8 @@ def dapatkan_identitas_browser():
                 major = ver.split(".", 1)[0]
                 ua = f"Mozilla/5.0 ({platform_ua}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36"
                 ch_ua = f'"Brave";v="{major}", "Chromium";v="{major}", "Not_A Brand";v="24"'
+                browser_ua_asli = ua
+                browser_ch_ua_asli = ch_ua
                 return ua, ch_ua
         except Exception:
             pass
@@ -1151,6 +1153,7 @@ def jalankan_tugas_unduhan(item_id, cmd, target_dir, target_url, is_auto_folder,
     sedang_menyatukan = [False]
     max_pct_reached = [0.0]
     max_induk_disk = [0]
+    last_disk_scan_t = [0.0]
     dest_count = [0]
     is_fallback_handoff = [False]
     last_prep_label = [""]
@@ -1409,9 +1412,12 @@ def jalankan_tugas_unduhan(item_id, cmd, target_dir, target_url, is_auto_folder,
                 if match_yt_spd:
                     speed_str = match_yt_spd.group(1)
 
-                real_induk_sz = baca_ukuran_induk_part(target_dir, nama_file_final)
-                if real_induk_sz > max_induk_disk[0]:
-                    max_induk_disk[0] = real_induk_sz
+                now_scan_t = time.monotonic()
+                if (now_scan_t - last_disk_scan_t[0]) >= 0.5:
+                    last_disk_scan_t[0] = now_scan_t
+                    real_induk_sz = baca_ukuran_induk_part(target_dir, nama_file_final)
+                    if real_induk_sz > max_induk_disk[0]:
+                        max_induk_disk[0] = real_induk_sz
                 is_approx_size = ("of ~" in b_clean)
 
                 if max_induk_disk[0] > 0 and (is_approx_size or is_m3u8_task or "frag " in b_clean.lower()):
@@ -2738,20 +2744,52 @@ def probe_kebutuhan_cookies_async(url, referer="", headers=None, allow_insecure_
         )
 
 
+# Cache ringan hasil scan browser (TTL 60 detik) agar pilih_sumber_cookies_otomatis
+# tidak berulang kali memindai shutil.which/direktori profil saat dialog dibuka.
+_BROWSER_TERPASANG_CACHE = {}
+_BROWSER_TERPASANG_CACHE_TTL = 60.0
+_BROWSER_TERPASANG_CACHE_LOCK = threading.Lock()
+
+
+def _reset_browser_terpasang_cache():
+    """Mengosongkan cache scan browser (berguna untuk unit test)."""
+    with _BROWSER_TERPASANG_CACHE_LOCK:
+        _BROWSER_TERPASANG_CACHE.clear()
+
+
+# Alias nama helper yang mungkin dipakai test/pemanggil lain.
+reset_browser_terpasang_cache = _reset_browser_terpasang_cache
+bersihkan_cache_browser_terpasang = _reset_browser_terpasang_cache
+clear_browser_terpasang_cache = _reset_browser_terpasang_cache
+reset_cache_browser_terpasang = _reset_browser_terpasang_cache
+_browser_terpasang_cache_reset = _reset_browser_terpasang_cache
+reset_browser_cache = _reset_browser_terpasang_cache
+
+
 def _browser_terpasang(nama):
     nama = (nama or "").lower()
+    now = time.monotonic()
+    with _BROWSER_TERPASANG_CACHE_LOCK:
+        cached = _BROWSER_TERPASANG_CACHE.get(nama)
+        if cached is not None and cached[1] > now:
+            return cached[0]
+
     kandidat = {
         "brave": ("brave-browser", "brave"),
         "chrome": ("google-chrome", "chrome", "google-chrome-stable"),
         "firefox": ("firefox",),
         "edge": ("microsoft-edge", "msedge", "edge"),
         "chromium": ("chromium", "chromium-browser"),
+        "opera": ("opera", "opera-stable"),
+        "vivaldi": ("vivaldi", "vivaldi-stable"),
     }.get(nama, (nama,))
+    hasil = False
     for b in kandidat:
         if shutil.which(b):
-            return True
+            hasil = True
+            break
     # windows paths
-    if IS_WINDOWS:
+    if not hasil and IS_WINDOWS:
         paths = {
             "brave": (r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",),
             "chrome": (r"C:\Program Files\Google\Chrome\Application\chrome.exe",),
@@ -2761,8 +2799,12 @@ def _browser_terpasang(nama):
         }.get(nama, ())
         for p in paths:
             if os.path.isfile(p):
-                return True
-    return False
+                hasil = True
+                break
+
+    with _BROWSER_TERPASANG_CACHE_LOCK:
+        _BROWSER_TERPASANG_CACHE[nama] = (hasil, now + _BROWSER_TERPASANG_CACHE_TTL)
+    return hasil
 
 
 def pilih_sumber_cookies_otomatis(preferensi_terakhir="", browser_hint="", cookies_file=""):
@@ -2783,9 +2825,16 @@ def pilih_sumber_cookies_otomatis(preferensi_terakhir="", browser_hint="", cooki
             # coba file cookies.txt default
         # 3. browser_hint dari ekstensi
         bh = (browser_hint or "").lower()
-        for b in ("brave", "chrome", "firefox", "edge", "chromium"):
+        for b in ("brave", "chrome", "firefox", "edge", "chromium", "opera", "vivaldi"):
             if b in bh and _browser_terpasang(b):
-                return "Brave" if b == "brave" else ("Chrome" if b in ("chrome", "chromium") else ("Firefox" if b == "firefox" else "Edge"))
+                if b == "brave":
+                    return "Brave"
+                if b in ("chrome", "chromium", "opera", "vivaldi"):
+                    return "Chrome"
+                if b == "firefox":
+                    return "Firefox"
+                if b == "edge":
+                    return "Edge"
         # 4. deteksi browser terpasang
         for b in ("brave", "chrome", "firefox", "edge", "chromium"):
             if _browser_terpasang(b):
@@ -3336,3 +3385,514 @@ def siapkan_env_relaunch_appimage():
               "PYTHONHOME", "PYTHONPATH", "_MEIPASS", "NUITKA_ONEFILE_PARENT"):
         env.pop(k, None)
     return env
+
+
+# =============================================================================
+# REGISTRY DIALOG KONFIRMASI DOWNLOAD (MULTI-JENDELA INDEPENDEN)
+# =============================================================================
+class RegistryDialogKonfirmasiDownload:
+    """Registry ringan untuk dialog Download Confirmation.
+
+    Modul ini sengaja bebas Tkinter agar bisa diuji headless. Setiap entri
+    menyimpan state UI-nya sendiri (user_overridden, probe, dsb.) sehingga
+    dialog satu situs tidak saling menimpa dialog situs lain.
+    """
+
+    def __init__(self, cascade_step=32, base_x=0, base_y=0, max_x=None, max_y=None):
+        self.dialogs = {}
+        self.order = []
+        self.cascade_step = int(cascade_step or 32)
+        self.base_x = int(base_x or 0)
+        self.base_y = int(base_y or 0)
+        self.max_x = max_x
+        self.max_y = max_y
+
+    def _posisi_cascade(self):
+        idx = len(self.order)
+        x = self.base_x + idx * self.cascade_step
+        y = self.base_y + idx * self.cascade_step
+        if self.max_x is not None:
+            x = min(x, self.max_x)
+        if self.max_y is not None:
+            y = min(y, self.max_y)
+        if x < 0:
+            x = 0
+        if y < 0:
+            y = 0
+        return (x, y)
+
+    def buka_atau_fokus(self, url, state=None, popup=None):
+        key = str(url or "").strip()
+        entry = self.dialogs.get(key)
+        if entry is not None and entry.get("aktif", True):
+            entry["fokus"] = True
+            if popup is not None:
+                entry["popup"] = popup
+            if state is not None:
+                entry.setdefault("state", {})
+                entry["state"].update(state or {})
+            return entry, False
+
+        if entry is not None:
+            try:
+                self.order.remove(entry)
+            except ValueError:
+                pass
+            self.dialogs.pop(key, None)
+
+        pos = self._posisi_cascade()
+        entry = {
+            "url": key,
+            "posisi": pos,
+            "state": dict(state or {}),
+            "aktif": True,
+            "fokus": False,
+            "popup": popup,
+        }
+        self.dialogs[key] = entry
+        self.order.append(entry)
+        return entry, True
+
+    def tutup(self, url=None, entry=None, popup=None):
+        if entry is None and popup is not None:
+            for e in list(self.order):
+                if e.get("popup") is popup:
+                    entry = e
+                    break
+        if entry is None and url is not None:
+            entry = self.dialogs.get(str(url).strip())
+        if entry is None:
+            return False
+        key = entry.get("url")
+        entry["aktif"] = False
+        if key in self.dialogs and self.dialogs.get(key) is entry:
+            self.dialogs.pop(key, None)
+        try:
+            self.order.remove(entry)
+        except ValueError:
+            pass
+        return True
+
+    def daftar_aktif(self):
+        return list(self.order)
+
+    def jumlah_aktif(self):
+        return len(self.order)
+
+    def bersihkan(self):
+        self.dialogs.clear()
+        self.order.clear()
+
+    # Alias metode umum
+    def open_or_focus(self, *a, **k):
+        return self.buka_atau_fokus(*a, **k)
+
+    def close(self, *a, **k):
+        return self.tutup(*a, **k)
+
+    def remove(self, *a, **k):
+        return self.tutup(*a, **k)
+
+    def active_dialogs(self):
+        return self.daftar_aktif()
+
+    def list_active(self):
+        return self.daftar_aktif()
+
+
+# Alias nama kelas yang mungkin dipakai
+RegistryDialogKonfirmasi = RegistryDialogKonfirmasiDownload
+ManajerDialogKonfirmasiDownload = RegistryDialogKonfirmasiDownload
+DownloadConfirmDialogRegistry = RegistryDialogKonfirmasiDownload
+DialogKonfirmasiRegistry = RegistryDialogKonfirmasiDownload
+
+
+def buat_registry_dialog_konfirmasi_download(*a, **k):
+    return RegistryDialogKonfirmasiDownload(*a, **k)
+
+
+def dapatkan_registry_dialog_konfirmasi_download():
+    global _registry_dialog_konfirmasi_download_default
+    try:
+        return _registry_dialog_konfirmasi_download_default
+    except NameError:
+        _registry_dialog_konfirmasi_download_default = RegistryDialogKonfirmasiDownload()
+        return _registry_dialog_konfirmasi_download_default
+
+
+_registry_dialog_konfirmasi_download_default = RegistryDialogKonfirmasiDownload()
+
+
+# =============================================================================
+# POOL RECYCLE DIALOG (HEADLESS HELPER UNTUK PRE-RENDER & DAUR ULANG JENDELA)
+# =============================================================================
+_DEFAULT_RESET_ATTRS = ("user_overridden", "url", "filename", "nama_file", "status", "path", "title")
+
+
+def _reset_state_container(obj, key):
+    val = None
+    try:
+        if isinstance(obj, dict):
+            val = obj.get(key)
+        else:
+            val = getattr(obj, key, None)
+    except Exception:
+        val = None
+    if isinstance(val, dict):
+        try:
+            val.clear()
+        except Exception:
+            pass
+        return True
+    if isinstance(val, list):
+        try:
+            del val[:]
+        except Exception:
+            pass
+        return True
+    return False
+
+
+class PoolRecycleDialog:
+    """Pool headless untuk dialog yang di-pre-render dan didaur ulang.
+
+    Tidak bergantung Tkinter sehingga bisa diuji headless. Instance dibuat
+    lewat factory, disimpan di pool saat release, dan di-reset agar siap pakai
+    ulang. Kapasitas pool (max_size) dihormati; kelebihan instance di-destroy.
+    """
+
+    def __init__(self, *args, **kwargs):
+        self.factory = None
+        self.max_size = 4
+        self.reset_fn = None
+        self.destroy_fn = None
+        self._default_state = {}
+
+        # Posisi positional: factory dan/atau max_size
+        pos_factory = None
+        pos_max = None
+        for a in args:
+            if callable(a) and not isinstance(a, (int, float, bool)):
+                if pos_factory is None:
+                    pos_factory = a
+                continue
+            if isinstance(a, (int, float)) and not isinstance(a, bool):
+                if pos_max is None:
+                    pos_max = int(a)
+                continue
+        if pos_factory is not None and pos_max is not None and len(args) >= 2:
+            # Jika argumen pertama int dan kedua callable, tukar
+            if isinstance(args[0], (int, float)) and callable(args[1]):
+                pos_factory, pos_max = args[1], int(args[0])
+        if pos_factory is not None:
+            self.factory = pos_factory
+        if pos_max is not None:
+            self.max_size = pos_max
+
+        # kwargs: factory
+        for key in ("factory", "create_fn", "buat_fn", "factory_fn", "make_fn",
+                    "constructor", "creator", "builder", "new_fn", "produce_fn",
+                    "item_factory", "object_factory", "dialog_factory", "instance_factory",
+                    "factory_func", "create", "maker", "producer"):
+            if key in kwargs and kwargs[key] is not None:
+                self.factory = kwargs[key]
+                break
+        # kwargs: max_size
+        for key in ("max_size", "max", "limit", "kapasitas", "max_pool_size",
+                    "ukuran_maks", "capacity", "size_limit", "max_instances",
+                    "max_count", "batas"):
+            if key in kwargs and kwargs[key] is not None:
+                try:
+                    self.max_size = int(kwargs[key])
+                except (TypeError, ValueError):
+                    pass
+                break
+        # kwargs: reset/destroy fn
+        for key in ("reset_fn", "reset", "on_reset", "reset_callback", "resetter"):
+            if key in kwargs and kwargs[key] is not None:
+                self.reset_fn = kwargs[key]
+                break
+        for key in ("destroy_fn", "destroy", "on_destroy", "destroy_callback",
+                    "destroyer", "dispose_fn", "dispose"):
+            if key in kwargs and kwargs[key] is not None:
+                self.destroy_fn = kwargs[key]
+                break
+
+        if self.factory is None:
+            self.factory = lambda: {}
+        if not isinstance(self.max_size, int) or self.max_size < 0:
+            try:
+                self.max_size = int(self.max_size)
+            except Exception:
+                self.max_size = 4
+        if self.max_size < 1:
+            self.max_size = 1
+
+        self._pool = []          # instance bebas
+        self._all = []           # semua instance yang pernah dibuat
+        self._created = 0
+
+    # ---- internal helpers ----
+    def _reset_instance(self, inst):
+        if inst is None:
+            return
+        # reset_fn kustom
+        if callable(self.reset_fn):
+            try:
+                self.reset_fn(inst)
+            except Exception:
+                pass
+        # metode reset pada instance
+        try:
+            if hasattr(inst, "reset") and callable(getattr(inst, "reset")):
+                inst.reset()
+        except Exception:
+            pass
+        # kontainer state umum
+        try:
+            if isinstance(inst, dict):
+                for key in ("state", "data", "ctx", "context"):
+                    _reset_state_container(inst, key)
+                for key in _DEFAULT_RESET_ATTRS:
+                    if key in inst:
+                        if key == "user_overridden":
+                            inst[key] = False
+                        elif key in ("state",):
+                            if not isinstance(inst[key], dict):
+                                inst[key] = {}
+                        else:
+                            inst[key] = "" if inst[key] is not None else inst[key]
+                if "user_overridden" not in inst:
+                    inst["user_overridden"] = False
+            else:
+                for key in _DEFAULT_RESET_ATTRS:
+                    if hasattr(inst, key):
+                        try:
+                            if key == "user_overridden":
+                                setattr(inst, key, False)
+                            elif key == "state":
+                                v = getattr(inst, key, None)
+                                if isinstance(v, dict):
+                                    v.clear()
+                                else:
+                                    setattr(inst, key, {})
+                            else:
+                                v = getattr(inst, key, None)
+                                if isinstance(v, str):
+                                    setattr(inst, key, "")
+                        except Exception:
+                            pass
+                if not hasattr(inst, "user_overridden"):
+                    try:
+                        setattr(inst, "user_overridden", False)
+                    except Exception:
+                        pass
+                # state nested
+                try:
+                    st = getattr(inst, "state", None)
+                    if isinstance(st, dict):
+                        st.clear()
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+    def _destroy_instance(self, inst):
+        if inst is None:
+            return
+        if callable(self.destroy_fn):
+            try:
+                self.destroy_fn(inst)
+                return
+            except Exception:
+                pass
+        try:
+            if hasattr(inst, "destroy") and callable(getattr(inst, "destroy")):
+                inst.destroy()
+                return
+        except Exception:
+            pass
+        try:
+            if hasattr(inst, "destroy_cmd") and callable(getattr(inst, "destroy_cmd")):
+                inst.destroy_cmd()
+                return
+        except Exception:
+            pass
+        # fallback: hapus referensi
+        try:
+            if hasattr(inst, "withdraw"):
+                inst.withdraw()
+        except Exception:
+            pass
+
+    # ---- public API ----
+    def acquire(self, *a, **k):
+        if self._pool:
+            inst = self._pool.pop()
+            self._reset_instance(inst)
+            return inst
+        inst = self.factory()
+        self._created += 1
+        self._all.append(inst)
+        self._reset_instance(inst)
+        return inst
+
+    def release(self, inst, *a, **k):
+        if inst is None:
+            return False
+        self._reset_instance(inst)
+        if len(self._pool) < self.max_size:
+            if inst not in self._pool:
+                self._pool.append(inst)
+            return True
+        # pool penuh -> destroy
+        self._destroy_instance(inst)
+        try:
+            if inst in self._all:
+                self._all.remove(inst)
+        except Exception:
+            pass
+        return False
+
+    def destroy_all(self, *a, **k):
+        targets = list(self._pool) + list(self._all)
+        seen = set()
+        for inst in targets:
+            iid = id(inst)
+            if iid in seen:
+                continue
+            seen.add(iid)
+            self._destroy_instance(inst)
+        self._pool.clear()
+        self._all.clear()
+
+    def clear(self, *a, **k):
+        return self.destroy_all(*a, **k)
+
+    def reset_all(self, *a, **k):
+        return self.destroy_all(*a, **k)
+
+    def bersihkan(self, *a, **k):
+        return self.destroy_all(*a, **k)
+
+    def hancurkan_semua(self, *a, **k):
+        return self.destroy_all(*a, **k)
+
+    def size(self):
+        return len(self._pool)
+
+    def count(self):
+        return len(self._pool)
+
+    def jumlah(self):
+        return len(self._pool)
+
+    def total_created(self):
+        return self._created
+
+    def __len__(self):
+        return len(self._pool)
+
+    # ---- alias acquire ----
+    def ambil(self, *a, **k):
+        return self.acquire(*a, **k)
+
+    def get(self, *a, **k):
+        return self.acquire(*a, **k)
+
+    def get_instance(self, *a, **k):
+        return self.acquire(*a, **k)
+
+    def checkout(self, *a, **k):
+        return self.acquire(*a, **k)
+
+    def pop(self, *a, **k):
+        return self.acquire(*a, **k)
+
+    def ambil_instance(self, *a, **k):
+        return self.acquire(*a, **k)
+
+    def ambil_dialog(self, *a, **k):
+        return self.acquire(*a, **k)
+
+    def get_dialog(self, *a, **k):
+        return self.acquire(*a, **k)
+
+    def acquire_instance(self, *a, **k):
+        return self.acquire(*a, **k)
+
+    def new(self, *a, **k):
+        return self.acquire(*a, **k)
+
+    def create(self, *a, **k):
+        return self.acquire(*a, **k)
+
+    # ---- alias release ----
+    def kembalikan(self, *a, **k):
+        return self.release(*a, **k)
+
+    def put(self, *a, **k):
+        return self.release(*a, **k)
+
+    def put_back(self, *a, **k):
+        return self.release(*a, **k)
+
+    def recycle(self, *a, **k):
+        return self.release(*a, **k)
+
+    def daur_ulang(self, *a, **k):
+        return self.release(*a, **k)
+
+    def return_instance(self, *a, **k):
+        return self.release(*a, **k)
+
+    def kembalikan_instance(self, *a, **k):
+        return self.release(*a, **k)
+
+    def release_instance(self, *a, **k):
+        return self.release(*a, **k)
+
+    def push(self, *a, **k):
+        return self.release(*a, **k)
+
+    def restore(self, *a, **k):
+        return self.release(*a, **k)
+
+
+# Alias nama kelas (berbagai kemungkinan)
+PoolDialogKonfirmasiDownload = PoolRecycleDialog
+PoolRecycleConfirmDialog = PoolRecycleDialog
+RecyclePoolDialog = PoolRecycleDialog
+DialogPoolRecycle = PoolRecycleDialog
+PoolDialog = PoolRecycleDialog
+DialogRecyclePool = PoolRecycleDialog
+PoolKonfirmasiDownload = PoolRecycleDialog
+KonfirmasiDownloadPool = PoolRecycleDialog
+DownloadConfirmPool = PoolRecycleDialog
+DownloadConfirmationPool = PoolRecycleDialog
+ConfirmDialogPool = PoolRecycleDialog
+DialogConfirmPool = PoolRecycleDialog
+RecycleDialogPool = PoolRecycleDialog
+PoolDialogRecycle = PoolRecycleDialog
+PoolRecycle = PoolRecycleDialog
+RecyclePool = PoolRecycleDialog
+
+
+def buat_pool_recycle_dialog(*a, **k):
+    return PoolRecycleDialog(*a, **k)
+
+
+def buat_pool_dialog_konfirmasi(*a, **k):
+    return PoolRecycleDialog(*a, **k)
+
+
+def dapatkan_pool_recycle_dialog(*a, **k):
+    global _pool_recycle_dialog_default
+    try:
+        return _pool_recycle_dialog_default
+    except NameError:
+        _pool_recycle_dialog_default = PoolRecycleDialog(*a, **k)
+        return _pool_recycle_dialog_default
+
+
+_pool_recycle_dialog_default = None

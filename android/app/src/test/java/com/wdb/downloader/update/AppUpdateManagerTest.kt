@@ -96,7 +96,8 @@ class AppUpdateManagerTest {
         val mgr = AppUpdateManager(
             client = OkHttpClient.Builder().followRedirects(true).build(),
             releasesBaseUrl = server.url("/wdb-down/wdb-downloader/releases").toString(),
-            apiLatestUrl = server.url("/api/latest").toString()
+            apiLatestUrl = server.url("/api/latest").toString(),
+            apiReleasesUrl = server.url("/api/releases").toString()
         )
 
         val checkArm64 = mgr.checkForUpdate(currentVersion = "1.0.0", supportedAbis = arrayOf("arm64-v8a"))

@@ -47,6 +47,8 @@ import com.wdb.downloader.browser.AdblockEngine
 import com.wdb.downloader.browser.BrowserSessionStore
 import com.wdb.downloader.browser.BrowserTabManager
 import com.wdb.downloader.browser.MediaTitleSanitizer
+import com.wdb.downloader.browser.YouTubeUrlNormalizer
+import com.wdb.downloader.browser.YouTubeTitleCleaner
 import com.wdb.downloader.browser.BrowserTabSnapshot
 import com.wdb.downloader.browser.BrowserTabState
 import com.wdb.downloader.browser.CapturedMediaItem
@@ -325,25 +327,30 @@ class BrowserFragment : Fragment() {
 
                 // Layer 2: Network Media Sniffer
                 if (isMediaUrl(reqUrl)) {
-                    val hdrs = request?.requestHeaders.orEmpty()
-                    val referer = hdrs["Referer"] ?: hdrs["referer"] ?: tab.url
-                    val clean = MediaTitleSanitizer.clean(tab.title, reqUrl)
-                    val captured = CapturedMediaItem(
-                        url = reqUrl,
-                        referer = referer,
-                        title = tab.title,
-                        kind = detectMediaKind(reqUrl),
-                        headers = hdrs,
-                        suggestedTitle = clean,
-                        streamType = detectMediaKind(reqUrl).uppercase(),
-                        variantLabel = if (reqUrl.lowercase().contains("master")) "Master" else MediaTitleSanitizer.filenameFromUrl(reqUrl)
-                    )
-                    val isNew = !tab.capturedMedia.containsKey(reqUrl)
-                    tab.capturedMedia[reqUrl] = captured
-                    if (isNew) {
-                        activity?.runOnUiThread {
-                            if (_binding != null && tabManager.getActiveTab()?.id == tab.id) {
-                                updateSnifferPills(tab)
+                    val low = reqUrl.lowercase()
+                    val suppressChunk = tab.youtubeMedia.shouldSuppressNetworkMedia(reqUrl) &&
+                        low.contains("googlevideo.com") && low.contains("videoplayback")
+                    if (!suppressChunk) {
+                        val hdrs = request?.requestHeaders.orEmpty()
+                        val referer = hdrs["Referer"] ?: hdrs["referer"] ?: tab.url
+                        val clean = MediaTitleSanitizer.clean(tab.title, reqUrl)
+                        val captured = CapturedMediaItem(
+                            url = reqUrl,
+                            referer = referer,
+                            title = tab.title,
+                            kind = detectMediaKind(reqUrl),
+                            headers = hdrs,
+                            suggestedTitle = clean,
+                            streamType = detectMediaKind(reqUrl).uppercase(),
+                            variantLabel = if (reqUrl.lowercase().contains("master")) "Master" else MediaTitleSanitizer.filenameFromUrl(reqUrl)
+                        )
+                        val isNew = !tab.capturedMedia.containsKey(reqUrl)
+                        tab.youtubeMedia.registerNetworkMedia(captured)
+                        if (isNew && tab.capturedMedia.containsKey(reqUrl)) {
+                            activity?.runOnUiThread {
+                                if (_binding != null && tabManager.getActiveTab()?.id == tab.id) {
+                                    updateSnifferPills(tab)
+                                }
                             }
                         }
                     }
@@ -355,14 +362,28 @@ class BrowserFragment : Fragment() {
                 if (!url.isNullOrBlank()) {
                     tab.url = url
                     tab.blockedCount = 0
-                    tab.capturedMedia.clear()
+                    tab.youtubeMedia.onNavigatedAwayFromYouTube()
+                    tab.youtubeMedia.capturedMedia.clear()
                     tab.detectedEpisodes.clear()
+                    syncYouTubeCanonicalMedia(tab, url, null)
                     cm.setAcceptThirdPartyCookies(wv, !adblockEngine.isThirdPartyCookieBlocked(url))
                     if (tabManager.getActiveTab()?.id == tab.id && _binding != null) {
                         binding.etBrwAddress.setText(url)
                         updateTabUiIndicators(tab)
                     }
                     persistSession()
+                }
+            }
+
+            override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                super.doUpdateVisitedHistory(view, url, isReload)
+                if (!url.isNullOrBlank()) {
+                    tab.url = url
+                    if (tabManager.getActiveTab()?.id == tab.id && _binding != null) {
+                        binding.etBrwAddress.setText(url)
+                    }
+                    syncYouTubeCanonicalMedia(tab, url, tab.title)
+                    view?.evaluateJavascript("window.__WDB_YOUTUBE_SYNC__ && window.__WDB_YOUTUBE_SYNC__();", null)
                 }
             }
 
@@ -379,6 +400,8 @@ class BrowserFragment : Fragment() {
                     view.evaluateJavascript("window.__WDB_ENABLE_BG_PLAY__ && window.__WDB_ENABLE_BG_PLAY__(true);", null)
                 }
                 view.evaluateJavascript("window.__WDB_RESCAN__ && window.__WDB_RESCAN__();", null)
+                view.evaluateJavascript("window.__WDB_YOUTUBE_SYNC__ && window.__WDB_YOUTUBE_SYNC__();", null)
+                syncYouTubeCanonicalMedia(tab, tab.url, tab.title)
 
                 if (!url.isNullOrBlank() && !tab.isIncognito) {
                     viewModel.recordBrowsingVisit(tab.title, url)
@@ -466,6 +489,23 @@ class BrowserFragment : Fragment() {
         if (_binding == null) return
         val shieldsOn = adblockEngine.getShieldsForUrl(tab.url).shieldsEnabled
         binding.btnBrwShields.text = if (shieldsOn) "🛡️ ${tab.blockedCount}" else "🛡️ OFF"
+    }
+
+    private fun syncYouTubeCanonicalMedia(tab: BrowserTabState, pageUrl: String, pageTitle: String?) {
+        val videoId = YouTubeUrlNormalizer.extractVideoId(pageUrl)
+        if (videoId == null) {
+            if (tab.youtubeMedia.currentVideoId != null) {
+                tab.youtubeMedia.onNavigatedAwayFromYouTube()
+                if (_binding != null && tabManager.getActiveTab()?.id == tab.id) {
+                    updateSnifferPills(tab)
+                }
+            }
+            return
+        }
+        tab.youtubeMedia.onNavigatedToVideo(videoId, pageUrl, pageTitle ?: tab.title)
+        if (_binding != null && tabManager.getActiveTab()?.id == tab.id) {
+            updateSnifferPills(tab)
+        }
     }
 
     private fun updateSnifferPills(tab: BrowserTabState) {
@@ -661,10 +701,8 @@ class BrowserFragment : Fragment() {
                     val v = convertView ?: LayoutInflater.from(requireContext())
                         .inflate(android.R.layout.simple_list_item_2, parent, false)
                     val item = streams[position]
-                    val clean = MediaTitleSanitizer.clean(
-                        item.suggestedTitle.ifBlank { item.title },
-                        item.url
-                    )
+                    val rawTitle = item.suggestedTitle.ifBlank { item.title }
+                    val clean = if (item.kind == "youtube" || item.streamType == "YOUTUBE") rawTitle else MediaTitleSanitizer.clean(rawTitle, item.url)
                     val type = item.streamType.ifBlank { detectMediaKind(item.url).uppercase() }
                     val label = item.variantLabel.ifBlank {
                         if (item.url.lowercase().contains("master")) "Master" else MediaTitleSanitizer.filenameFromUrl(item.url)
@@ -678,10 +716,8 @@ class BrowserFragment : Fragment() {
             sb.lvCapturedStreams.setOnItemClickListener { _, _, pos, _ ->
                 val chosen = streams[pos]
                 sheet.dismiss()
-                val clean = MediaTitleSanitizer.clean(
-                    chosen.suggestedTitle.ifBlank { chosen.title },
-                    chosen.url
-                )
+                val rawChosen = chosen.suggestedTitle.ifBlank { chosen.title }
+                val clean = if (chosen.kind == "youtube" || chosen.streamType == "YOUTUBE") rawChosen else MediaTitleSanitizer.clean(rawChosen, chosen.url)
                 val ext = if (chosen.kind == "hls" || chosen.kind == "dash") "mp4" else chosen.kind.ifBlank { "mp4" }
                 openDownloadConfirmationFromBrowser(
                     tab = tab,
@@ -696,10 +732,14 @@ class BrowserFragment : Fragment() {
 
         sb.btnDownloadCurrentPage.setOnClickListener {
             sheet.dismiss()
+            val ytTitle = if (YouTubeUrlNormalizer.isVideoPage(tab.url)) {
+                YouTubeTitleCleaner.clean(tab.title) ?: tab.title
+            } else ""
+            val initName = if (ytTitle.isNotBlank()) FileSanitizer.sanitasiNamaFile(ytTitle) else ""
             openDownloadConfirmationFromBrowser(
                 tab = tab,
                 targetUrl = tab.url,
-                filename = "",
+                filename = initName,
                 userAgent = tab.webView?.settings?.userAgentString.orEmpty(),
                 extraHeaders = emptyMap()
             )
@@ -904,6 +944,8 @@ class BrowserFragment : Fragment() {
                 val obj = JsonParser.parseString(jsonPayload).asJsonObject
                 val mediaUrl = obj.get("url")?.asString.orEmpty()
                 if (!mediaUrl.startsWith("http://") && !mediaUrl.startsWith("https://")) return
+                val low = mediaUrl.lowercase()
+                if (low.contains("googlevideo.com") && low.contains("videoplayback") && tab.youtubeMedia.canonicalUrl != null) return
                 val referer = obj.get("referer")?.asString ?: tab.url
                 val title = obj.get("title")?.asString ?: tab.title
                 val kind = obj.get("kind")?.asString ?: detectMediaKind(mediaUrl)
@@ -919,12 +961,32 @@ class BrowserFragment : Fragment() {
                     variantLabel = if (mediaUrl.lowercase().contains("master")) "Master" else MediaTitleSanitizer.filenameFromUrl(mediaUrl)
                 )
                 val isNew = !tab.capturedMedia.containsKey(mediaUrl)
-                tab.capturedMedia[mediaUrl] = item
-                if (isNew) {
+                tab.youtubeMedia.registerNetworkMedia(item)
+                if (isNew && tab.capturedMedia.containsKey(mediaUrl)) {
                     activity?.runOnUiThread {
                         if (_binding != null && tabManager.getActiveTab()?.id == tab.id) {
                             updateSnifferPills(tab)
                         }
+                    }
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun onYouTubeVideo(jsonPayload: String) {
+            runCatching {
+                val obj = JsonParser.parseString(jsonPayload).asJsonObject
+                val videoId = obj.get("videoId")?.asString.orEmpty()
+                if (videoId.isBlank()) return
+                val pageUrl = obj.get("pageUrl")?.asString ?: tab.url
+                val title = obj.get("title")?.asString
+                activity?.runOnUiThread {
+                    syncYouTubeCanonicalMedia(tab, pageUrl, title)
+                    if (!title.isNullOrBlank()) {
+                        tab.youtubeMedia.updateTitle(title)
+                    }
+                    if (_binding != null && tabManager.getActiveTab()?.id == tab.id) {
+                        updateSnifferPills(tab)
                     }
                 }
             }

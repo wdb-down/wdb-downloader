@@ -3,6 +3,7 @@ import sys
 import re
 import time
 import shutil
+import queue
 import threading
 import subprocess
 import urllib.parse
@@ -21,7 +22,8 @@ from wdb_engine import (
     hapus_file_dan_part_di_disk, ringkas_pesan_error, sanitasi_nama_file,
     deteksi_folder_sumber_wdb, jalankan_build_install_restart, jalankan_update_ytdlp,
     cek_perubahan_kode_wdb, APP_VERSION, cek_update_appimage, unduh_dan_pasang_appimage,
-    siapkan_env_relaunch_appimage, parse_versi
+    siapkan_env_relaunch_appimage, parse_versi,
+    RegistryDialogKonfirmasiDownload, PoolRecycleDialog
 )
 from wdb_server import (
     cek_instansi_tunggal, muat_config, simpan_config, muat_history,
@@ -621,6 +623,18 @@ def deteksi_tema_sistem_linux():
     except Exception:
         pass
 
+    try:
+        sig_now = (t_sig, i_sig, f_sig, _baca_mode_warna_sistem())
+        _cached_theme_sig[0] = sig_now
+        os.makedirs(CONFIG_DIR, exist_ok=True)
+        cache_p = os.path.join(CONFIG_DIR, "theme_cache.json")
+        tmp_p = cache_p + ".tmp"
+        with open(tmp_p, "w", encoding="utf-8") as cf:
+            json.dump({"sig": list(sig_now), "theme": info, "icons": _raw_icon_b64_map}, cf)
+        os.replace(tmp_p, cache_p)
+    except Exception:
+        pass
+
     return info
 
 
@@ -681,7 +695,30 @@ def deteksi_tema_windows():
     }
 
 
-SYS_THEME = deteksi_tema_windows() if IS_WINDOWS else deteksi_tema_sistem_linux()
+_cached_theme_sig = [None]
+
+
+def _muat_tema_awal_cepat_linux():
+    global _raw_icon_b64_map
+    cache_p = os.path.join(CONFIG_DIR, "theme_cache.json")
+    try:
+        if os.path.isfile(cache_p):
+            with open(cache_p, "r", encoding="utf-8") as cf:
+                data = json.load(cf)
+            t_info = data.get("theme")
+            icons_d = data.get("icons")
+            sig_d = data.get("sig")
+            if isinstance(t_info, dict) and t_info.get("bg_window") and isinstance(icons_d, dict) and icons_d:
+                _raw_icon_b64_map = icons_d
+                if isinstance(sig_d, list) and len(sig_d) == 4:
+                    _cached_theme_sig[0] = tuple(sig_d)
+                return t_info
+    except Exception:
+        pass
+    return deteksi_tema_sistem_linux()
+
+
+SYS_THEME = deteksi_tema_windows() if IS_WINDOWS else _muat_tema_awal_cepat_linux()
 SYS_FONT = SYS_THEME["font_family"]
 
 ctk.set_appearance_mode("Dark" if SYS_THEME["is_dark"] else "Light")
@@ -781,8 +818,14 @@ all_tree_items = []
 progress_popups = {}
 last_popup_time = 0
 
-preloaded_popup = None
-preloaded_vars = {}
+_dialog_konfirmasi_registry = RegistryDialogKonfirmasiDownload()
+
+
+def _hapus_dialog_konfirmasi_popup(popup):
+    try:
+        _dialog_konfirmasi_registry.tutup(popup=popup)
+    except Exception:
+        pass
 
 CAT_FOLDER_VALS_EN = [
     "📦 Compressed (~/Downloads/Compressed)",
@@ -849,8 +892,7 @@ def _set_autostart_windows(aktif):
 
 _aktifkan_dpi_windows()
 app = ctk.CTk(className="wdb-downloader")
-if "--tray" in sys.argv:
-    app.withdraw()
+app.withdraw()
 app.title("WDB Download Manager Pro")
 app.geometry("980x620")
 app.minsize(420, 320)
@@ -1048,19 +1090,109 @@ var_notif_pos = ctk.StringVar(value="bottom_right")  # top_left, top_right, bott
 var_autostart = ctk.BooleanVar(value=_autostart_aktif())
 var_source_dir = ctk.StringVar(value=deteksi_folder_sumber_wdb())
 var_auto_check_app_update = ctk.BooleanVar(value=True)
-# ── Flag & helper thread-safe untuk mencegah akses ke app setelah destroy ──
+# ── Flag & queue thread-safe agar worker thread tidak pernah menyentuh Tcl/Tk langsung ──
 _APP_ALIVE = [True]
 _shutting_down = [False]
+_ui_event_queue = queue.Queue()
+_UI_MAIN_THREAD = threading.main_thread()
+
+
+def _post_ui(fn):
+    """Antrekan callback UI dari thread mana pun (aman dari worker/HTTP thread)."""
+    if not _APP_ALIVE[0]:
+        return
+    try:
+        _ui_event_queue.put_nowait(fn)
+    except Exception:
+        pass
+
+
+_draining_ui_queue = [False]
+
+
+def _kuras_ui_queue():
+    """Poller ringan di main thread untuk mengeksekusi event UI dari thread latar."""
+    if not _APP_ALIVE[0]:
+        return
+    if _draining_ui_queue[0]:
+        return
+    _draining_ui_queue[0] = True
+    try:
+        for _ in range(40):
+            try:
+                fn = _ui_event_queue.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                fn()
+            except Exception as e:
+                wdb_log.warning("Error callback UI dari queue: %s", e)
+    finally:
+        _draining_ui_queue[0] = False
+        if _APP_ALIVE[0]:
+            try:
+                app.after(20, _kuras_ui_queue)
+            except Exception:
+                pass
 
 
 def _safe_after(ms, fn):
-    """Bungkus app.after agar tidak crash saat main loop sudah hilang."""
+    """Bungkus app.after agar selalu dieksekusi di main thread & tidak crash saat exit."""
     if not _APP_ALIVE[0]:
+        return
+    if threading.current_thread() is not _UI_MAIN_THREAD:
+        if ms <= 0:
+            _post_ui(fn)
+        else:
+            _post_ui(lambda _ms=ms, _fn=fn: _safe_after(_ms, _fn))
         return
     try:
         app.after(ms, fn)
     except Exception:
         pass
+
+
+_last_user_input_t = [0.0]
+
+
+def _tandai_aktivitas_user(event=None):
+    _last_user_input_t[0] = time.monotonic()
+
+
+def _user_sedang_aktif(jeda_detik=1.0):
+    return (time.monotonic() - _last_user_input_t[0]) < jeda_detik
+
+
+def _jalankan_warmup_bertahap(daftar_fn, jeda_ms=260, wajib_awal=2):
+    """Jalankan jendela utama (Confirmation & Progress) tanpa tertunda input, sisanya saat idle."""
+    antrean = list(daftar_fn)
+    idx_langkah = [0]
+
+    def _berikutnya():
+        if not _APP_ALIVE[0] or not antrean:
+            return
+        if idx_langkah[0] >= wajib_awal and _user_sedang_aktif(0.7):
+            _safe_after(350, _berikutnya)
+            return
+        idx_langkah[0] += 1
+        fn = antrean.pop(0)
+        try:
+            fn()
+        except Exception:
+            pass
+        if antrean and _APP_ALIVE[0]:
+            _safe_after(jeda_ms, _berikutnya)
+
+    _safe_after(0, _berikutnya)
+
+
+try:
+    app.bind_all("<ButtonPress>", _tandai_aktivitas_user, add="+")
+    app.bind_all("<KeyPress>", _tandai_aktivitas_user, add="+")
+except Exception:
+    pass
+
+app.after(20, _kuras_ui_queue)
 
 def get_idx(val, val_list):
     try:
@@ -1236,7 +1368,7 @@ def muat_sesi():
             if lang_saved not in ("English", "Bahasa Indonesia"):
                 lang_saved = "English"
             var_bahasa.set(lang_saved)
-            ganti_bahasa(lang_saved)
+            ganti_bahasa(lang_saved, simpan=False)
         except Exception:
             pass
 
@@ -1268,6 +1400,10 @@ def muat_sesi():
 
     hist_list = muat_history()
     _panen_destinasi_dari_riwayat(hist_list)
+    try:
+        hist_list = sorted(hist_list, key=lambda x: str(x.get('date', '')), reverse=True)
+    except Exception:
+        pass
     for item in hist_list:
         try:
             name = beri_ikon_nama(item.get('name', 'Unknown'))
@@ -1322,6 +1458,49 @@ def saat_ditutup():
         except Exception:
             pass
     finally:
+        try:
+            _pool_cf = globals().get("_confirm_dialog_pool")
+            if _pool_cf is not None:
+                _pool_cf.destroy_all()
+        except Exception:
+            pass
+        try:
+            for _entry in list(_dialog_konfirmasi_registry.daftar_aktif()):
+                _p = _entry.get("popup")
+                if _p is not None:
+                    try:
+                        _p.destroy()
+                    except Exception:
+                        pass
+            _dialog_konfirmasi_registry.bersihkan()
+        except Exception:
+            pass
+        try:
+            for _pw in list(preloaded_progress_pool):
+                try:
+                    _pw['window'].destroy()
+                except Exception:
+                    pass
+            preloaded_progress_pool.clear()
+            for _ps in list(progress_popups.values()):
+                try:
+                    _ps['window'].destroy()
+                except Exception:
+                    pass
+            progress_popups.clear()
+        except Exception:
+            pass
+        for _wname in (
+            "preloaded_props_win",
+            "preloaded_input_win", "preloaded_confirm_win", "preloaded_toast_win",
+            "_ac_win", "_tooltip_win"
+        ):
+            _w = globals().get(_wname)
+            if _w is not None:
+                try:
+                    _w.destroy()
+                except Exception:
+                    pass
         try:
             app.destroy()
         except Exception:
@@ -1584,51 +1763,50 @@ def _muat_ikon_jendela_multi_ukuran():
 
 
 def _pasang_ikon_jendela(win, set_default=False):
-    """Memasang ikon WDB + WM_CLASS pada jendela & mengulanginya saat Map untuk XFCE/Wayland"""
+    """Memasang ikon WDB & WM_CLASS 1x per jendela (tidak dikirim ulang di setiap deiconify/Map)."""
     if win is None:
         return
-    if win is not app:
-        _set_x11_wm_class(win)
-    icons = _muat_ikon_jendela_multi_ukuran()
-    if icons:
-        try:
-            win.wm_iconphoto(set_default, *icons)
-        except Exception:
+    if not getattr(win, "_wdb_icon_applied", False):
+        win._wdb_icon_applied = True
+        icons = _muat_ikon_jendela_multi_ukuran()
+        if icons:
             try:
-                win.iconphoto(set_default, icons[0])
+                win.wm_iconphoto(set_default, *icons)
+            except Exception:
+                try:
+                    win.iconphoto(set_default, icons[0])
+                except Exception:
+                    pass
+        if IS_WINDOWS:
+            try:
+                ico_path = get_asset_path("icon.ico")
+                if os.path.isfile(ico_path):
+                    if set_default:
+                        win.iconbitmap(default=ico_path)
+                    else:
+                        win.iconbitmap(ico_path)
             except Exception:
                 pass
 
-    if IS_WINDOWS:
-        try:
-            ico_path = get_asset_path("icon.ico")
-            if os.path.isfile(ico_path):
-                if set_default:
-                    win.iconbitmap(default=ico_path)
-                else:
-                    win.iconbitmap(ico_path)
-        except Exception:
-            pass
-
-    if not getattr(win, "_wdb_icon_bound", False):
+    if win is not app and not getattr(win, "_wdb_icon_bound", False):
         win._wdb_icon_bound = True
-        def _reapply_icon(event=None, target=win):
+
+        def _set_wm_once(event=None, target=win):
             if event is not None and event.widget is not target:
+                return
+            if getattr(target, "_wdb_prerendering", False):
+                return
+            if getattr(target, "_wdb_wm_class_set", False):
                 return
             try:
                 if target.winfo_exists():
-                    if target is not app:
-                        _set_x11_wm_class(target)
-                    if IS_WINDOWS:
-                        ico_path = get_asset_path("icon.ico")
-                        if os.path.isfile(ico_path):
-                            target.iconbitmap(ico_path)
-                    elif _APP_WIN_ICONS:
-                        target.wm_iconphoto(False, *_APP_WIN_ICONS)
+                    target._wdb_wm_class_set = True
+                    app.after(80, lambda t=target: _set_x11_wm_class(t) if t.winfo_exists() else None)
             except Exception:
                 pass
+
         try:
-            win.bind("<" + "Map" + ">", _reapply_icon, add="+")
+            win.bind("<" + "Map" + ">", _set_wm_once, add="+")
         except Exception:
             pass
 
@@ -1980,9 +2158,11 @@ def _tangani_permintaan_ekstensi(u, r, fn, hdrs=None, hints=None):
 
 
 mulai_server_ekstensi(
-    on_download_req=lambda u, r, fn, hdrs=None, hints=None: app.after(0, lambda: _tangani_permintaan_ekstensi(u, r, fn, hdrs or {}, hints or {})),
-    on_focus_req=lambda: app.after(0, gain_focus),
-    on_quit_req=lambda: app.after(0, saat_ditutup),
+    on_download_req=lambda u, r, fn, hdrs=None, hints=None: _post_ui(
+        lambda _u=u, _r=r, _fn=fn, _h=dict(hdrs or {}), _hi=dict(hints or {}): _tangani_permintaan_ekstensi(_u, _r, _fn, _h, _hi)
+    ),
+    on_focus_req=lambda: _post_ui(gain_focus),
+    on_quit_req=lambda: _post_ui(saat_ditutup),
     is_url_active_fn=cek_url_sedang_aktif
 )
 
@@ -2000,75 +2180,74 @@ preloaded_progress_pool = []
 
 
 def _prerender_jendela_di_ram(win, w, h, target_x=None, target_y=None, extra_warmup_fn=None):
-    """
-    Memanaskan jendela sekunder di RAM tanpa kedipan di Wayland maupun hilangnya hint ikon di X11.
-    """
+    """Memanaskan layout & kanvas widget di RAM tanpa memetakan jendela ke X11 (bebas lag compositor)."""
     if win is None or not win.winfo_exists():
         return
-
     try:
-        is_app_hidden = (app.state() == "withdrawn")
-    except Exception:
-        is_app_hidden = ("--tray" in sys.argv)
-
-    if IS_WAYLAND or IS_WINDOWS or is_app_hidden:
-        try:
-            win.withdraw()
-            if IS_WAYLAND:
-                win.geometry(f"{w}x{h}")
-            else:
-                win.geometry(_geometri_tengah_jendela(w, h) if (target_x is None or target_y is None) else f"{w}x{h}+{target_x}+{target_y}")
-            if extra_warmup_fn:
-                extra_warmup_fn()
-            win.update_idletasks()
-            if win is not preloaded_toast_win:
-                _pasang_ikon_jendela(win)
-        except Exception:
-            pass
-        return
-
-    is_toast_win = (win is preloaded_toast_win)
-    orig_type = getattr(win, "_wdb_win_type", "dialog")
-    try:
-        win.attributes("-alpha", 0.0)
-    except Exception:
-        pass
-    if not is_toast_win:
-        try:
-            win.attributes("-type", "tooltip")
-        except Exception:
-            pass
-    try:
-        win.geometry(f"{w}x{h}+25000+25000")
-        win.lower()
-        win.deiconify()
-        win.update()
+        win.withdraw()
+        target_geom = (
+            f"{w}x{h}" if IS_WAYLAND
+            else (
+                _geometri_tengah_jendela(w, h)
+                if (target_x is None or target_y is None)
+                else f"{w}x{h}+{target_x}+{target_y}"
+            )
+        )
+        win.geometry(target_geom)
         if extra_warmup_fn:
             extra_warmup_fn()
-            win.update()
-        win.withdraw()
+        win.update_idletasks()
+        win._wdb_prerendered = True
+    except Exception:
+        pass
+
+def _set_opt_jika_beda(opt_w, val):
+    """Lewati CTkOptionMenu.set() jika nilainya sudah sama agar tidak memicu redraw kanvas."""
+    try:
+        if opt_w.get() != val:
+            opt_w.set(val)
     except Exception:
         try:
-            win.withdraw()
+            opt_w.set(val)
         except Exception:
             pass
-    finally:
-        if not is_toast_win:
-            try:
-                win.attributes("-type", orig_type)
-            except Exception:
-                pass
-            _pasang_ikon_jendela(win)
+
+
+def _tampilkan_jendela_instan(win, geom=None, topmost=True, topmost_ms=200):
+    """Menampilkan CTkToplevel secara atomik (1 frame utuh) tanpa efek menggulung di X11."""
+    if win is None or not win.winfo_exists():
+        return
+    if geom:
+        win.geometry(geom)
+    if IS_WAYLAND or IS_WINDOWS:
+        win.update_idletasks()
+        win.deiconify()
+        win.lift()
+        win.focus_force()
+        return
+
+    try:
+        win.update_idletasks()
         try:
-            if target_x is None or target_y is None:
-                win.geometry(_geometri_tengah_jendela(w, h))
-            else:
-                win.geometry(f"{w}x{h}+{target_x}+{target_y}")
-            win.attributes("-alpha", 1.0)
-            if app.state() == "normal":
-                app.focus_set()
+            win.attributes('-alpha', 0.0)
         except Exception:
             pass
+        win.deiconify()
+        win.update()
+    finally:
+        try:
+            win.attributes('-alpha', 1.0)
+        except Exception:
+            pass
+    if topmost:
+        try:
+            win.attributes('-topmost', True)
+        except Exception:
+            pass
+    win.lift()
+    win.focus_force()
+    if topmost:
+        app.after(topmost_ms, lambda w=win: w.attributes('-topmost', False) if w.winfo_exists() else None)
 
 
 def _warna_kontras_aksen(hex_col, shift_deg):
@@ -2278,10 +2457,10 @@ def _terapkan_speed_limit_ke_tugas(item_id, limit_str, set_global=False):
     threading.Thread(target=_worker_hot_reload, daemon=True).start()
 
 
-def _buat_progress_window_ram():
+def _buat_progress_window_ram(prerender=True):
     """
     Membangun jendela WDB Progress bergaya MDM/IDM lengkap dengan Tab 'Download status'
-    & 'Speed Limiter' serta 32 baris koneksi satu kali di dalam RAM.
+    & 'Speed Limiter' serta baris koneksi sesuai konfigurasi aktif di dalam RAM.
     """
     is_id = (var_bahasa.get() == "Bahasa Indonesia")
     prog_win = _buat_toplevel_wdb(win_type="normal")
@@ -2310,7 +2489,8 @@ def _buat_progress_window_ram():
         'max_conn_bytes': [0] * 32,
         'max_induk_bytes': [0],
         'indeterminate': False,
-        'anim_running': False
+        'anim_running': False,
+        'monitor_job': None
     }
 
     # HEADER TAB ALA MDM ("Download status" | "Speed Limiter")
@@ -2577,9 +2757,19 @@ def _buat_progress_window_ram():
     f_btn = ctk.CTkFrame(prog_win, fg_color="transparent")
     f_btn.pack(fill="x", pady=(2, 6), padx=18)
 
+    def _batal_monitor_job():
+        mj = slot.get('monitor_job')
+        if mj:
+            slot['monitor_job'] = None
+            try:
+                prog_win.after_cancel(mj)
+            except Exception:
+                pass
+
     def hide_cmd():
         iid = slot['item_id']
         slot['hidden'] = True
+        _batal_monitor_job()
         set_bar_anim_paused(True)
         if iid and iid in progress_popups:
             progress_popups[iid]['hidden'] = True
@@ -2589,6 +2779,7 @@ def _buat_progress_window_ram():
         iid = slot['item_id']
         slot['item_id'] = None
         slot['hidden'] = True
+        _batal_monitor_job()
         set_bar_indeterminate(False)
         if iid and iid in progress_popups:
             del progress_popups[iid]
@@ -2686,26 +2877,25 @@ def _buat_progress_window_ram():
 
     hdr_frame = tk.Frame(table_outer, bg=hdr_bg, height=24)
     hdr_frame.pack(side="top", fill="x", padx=1, pady=(1, 0))
-    lbl_col_n = tk.Label(hdr_frame, text="N.", width=3, anchor="w", bg=hdr_bg, fg=fg_txt, font=("Sans", 9, "bold"), bd=0)
-    lbl_col_n.pack(side="left", padx=(8, 4), pady=3)
-    lbl_col_dl = tk.Label(hdr_frame, text="Diunduh" if is_id else "Downloaded", width=11, anchor="w", bg=hdr_bg, fg=fg_txt, font=("Sans", 9, "bold"), bd=0)
-    lbl_col_dl.pack(side="left", padx=4, pady=3)
-    lbl_col_info = tk.Label(hdr_frame, text="Info", width=19, anchor="w", bg=hdr_bg, fg=fg_txt, font=("Sans", 9, "bold"), bd=0)
-    lbl_col_info.pack(side="left", padx=4, pady=3)
-    lbl_col_prog = tk.Label(hdr_frame, text="Progres Koneksi" if is_id else "Connection Progress", anchor="w", bg=hdr_bg, fg=fg_txt, font=("Sans", 9, "bold"), bd=0)
-    lbl_col_prog.pack(side="left", fill="x", expand=True, padx=(6, 18), pady=3)
+    hdr_frame.pack_propagate(False)
+    lbl_col_n = tk.Label(hdr_frame, text="N.", anchor="w", bg=hdr_bg, fg=fg_txt, font=(SYS_FONT, 9, "bold"), bd=0)
+    lbl_col_n.place(x=10, y=3)
+    lbl_col_dl = tk.Label(hdr_frame, text="Diunduh" if is_id else "Downloaded", anchor="w", bg=hdr_bg, fg=fg_txt, font=(SYS_FONT, 9, "bold"), bd=0)
+    lbl_col_dl.place(x=44, y=3)
+    lbl_col_info = tk.Label(hdr_frame, text="Info", anchor="w", bg=hdr_bg, fg=fg_txt, font=(SYS_FONT, 9, "bold"), bd=0)
+    lbl_col_info.place(x=138, y=3)
+    lbl_col_prog = tk.Label(hdr_frame, text="Progres Koneksi" if is_id else "Connection Progress", anchor="w", bg=hdr_bg, fg=fg_txt, font=(SYS_FONT, 9, "bold"), bd=0)
+    lbl_col_prog.place(x=296, y=3)
 
-    parts_canvas = tk.Canvas(table_outer, bg=bg_box, highlightthickness=0, bd=0, yscrollincrement=20)
+    parts_canvas = tk.Canvas(table_outer, bg=bg_box, highlightthickness=0, bd=0, yscrollincrement=24)
     parts_scrollbar = ctk.CTkScrollbar(table_outer, orientation="vertical", command=parts_canvas.yview)
     parts_scrollbar.pack(side="right", fill="y", padx=(2, 3), pady=3)
     parts_canvas.pack(side="left", fill="both", expand=True, padx=(4, 2), pady=3)
     parts_canvas.configure(yscrollcommand=parts_scrollbar.set)
 
-    parts_inner = tk.Frame(parts_canvas, bg=bg_box)
-    canvas_win_id = parts_canvas.create_window((0, 0), window=parts_inner, anchor="nw")
-
-    parts_canvas.bind("<Configure>", lambda e: parts_canvas.itemconfig(canvas_win_id, width=e.width))
-    parts_inner.bind("<Configure>", lambda e: parts_canvas.configure(scrollregion=parts_canvas.bbox("all")) if parts_canvas.bbox("all") else None)
+    ROW_H = 24
+    BAR_X0 = 296
+    canvas_w_state = [496]
 
     def _on_mousewheel(event):
         if event.num == 4 or getattr(event, 'delta', 0) > 0:
@@ -2713,50 +2903,52 @@ def _buat_progress_window_ram():
         elif event.num == 5 or getattr(event, 'delta', 0) < 0:
             parts_canvas.yview_scroll(3, "units")
 
-    def _bind_scroll(w):
+    for w in (table_outer, parts_canvas):
         w.bind("<Button-4>", _on_mousewheel)
         w.bind("<Button-5>", _on_mousewheel)
         w.bind("<MouseWheel>", _on_mousewheel)
 
-    for w in (table_outer, parts_canvas, parts_inner):
-        _bind_scroll(w)
-
-    default_conn = 8
-    try:
-        if combo_conn.get():
-            default_conn = max(1, min(int(combo_conn.get()), 32))
-    except Exception:
-        pass
-
     conn_rows = []
-    for i in range(1, 33):
-        row_bg = bg_box if i % 2 == 1 else SYS_THEME["bg_odd"]
-        r_frame = tk.Frame(parts_inner, bg=row_bg)
-        is_packed = (i <= default_conn)
-        if is_packed:
-            r_frame.pack(fill="x")
-        l_n = tk.Label(r_frame, text=str(i), width=3, anchor="w", bg=row_bg, fg=fg_txt, font=("Monospace", 9, "bold"), bd=0)
-        l_n.pack(side="left", padx=(8, 4), pady=3)
-        l_dl = tk.Label(r_frame, text="0.000 MB", width=11, anchor="w", bg=row_bg, fg=fg_txt, font=("Monospace", 9), bd=0)
-        l_dl.pack(side="left", padx=4, pady=3)
-        l_inf = tk.Label(r_frame, text="Waiting...", width=19, anchor="w", bg=row_bg, fg=fg_sub, font=(SYS_FONT, 9), bd=0)
-        l_inf.pack(side="left", padx=4, pady=3)
-
-        p_wrap = tk.Frame(r_frame, bg=row_bg)
-        p_wrap.pack(side="left", fill="x", expand=True, padx=(4, 6), pady=3)
-        l_p = tk.Label(p_wrap, text="0%", width=4, anchor="e", bg=row_bg, fg=fg_txt, font=("Monospace", 8, "bold"), bd=0)
-        l_p.pack(side="right", padx=(4, 0))
-        bar_c = tk.Canvas(p_wrap, height=10, bg=bar_track_bg, highlightthickness=1, highlightbackground=SYS_THEME["border"], bd=0)
-        bar_c.pack(side="left", fill="x", expand=True, pady=2)
-        fill_rect = bar_c.create_rectangle(0, 0, 0, 10, fill=SYS_THEME["accent"], outline="")
-
-        for w in (r_frame, l_n, l_dl, l_inf, p_wrap, bar_c, l_p):
-            _bind_scroll(w)
+    for idx_r in range(32):
+        y0 = idx_r * ROW_H
+        y1 = y0 + ROW_H
+        ym = y0 + (ROW_H // 2)
+        cw = canvas_w_state[0]
+        bar_x1 = max(BAR_X0 + 40, cw - 44)
+        row_bg = bg_box if idx_r % 2 == 0 else SYS_THEME["bg_odd"]
+        bg_rect = parts_canvas.create_rectangle(0, y0, cw, y1, fill=row_bg, outline="", width=0)
+        t_n = parts_canvas.create_text(10, ym, text=str(idx_r + 1), anchor="w", fill=fg_txt, font=("Monospace", 9, "bold"))
+        t_dl = parts_canvas.create_text(44, ym, text="0.000 MB", anchor="w", fill=fg_txt, font=("Monospace", 9))
+        t_inf = parts_canvas.create_text(138, ym, text="Waiting...", anchor="w", fill=fg_sub, font=(SYS_FONT, 9))
+        bar_track = parts_canvas.create_rectangle(BAR_X0, ym - 5, bar_x1, ym + 5, fill=bar_track_bg, outline=SYS_THEME["border"], width=1)
+        bar_fill = parts_canvas.create_rectangle(BAR_X0 + 1, ym - 4, BAR_X0 + 1, ym + 4, fill=SYS_THEME["accent"], outline="", width=0)
+        t_pct = parts_canvas.create_text(cw - 6, ym, text="0%", anchor="e", fill=fg_txt, font=("Monospace", 8, "bold"))
         conn_rows.append({
-            'r_frame': r_frame, 'l_n': l_n, 'l_dl': l_dl, 'l_inf': l_inf,
-            'p_wrap': p_wrap, 'bar_c': bar_c, 'fill_rect': fill_rect, 'l_p': l_p,
-            'packed': is_packed
+            'idx': idx_r, 'y0': y0, 'y1': y1, 'ym': ym,
+            'bg_rect': bg_rect, 't_n': t_n, 't_dl': t_dl, 't_inf': t_inf,
+            'bar_track': bar_track, 'bar_fill': bar_fill, 't_pct': t_pct,
+            'dl': "0.000 MB", 'inf': "Waiting...", 'pct': "0%",
+            'ratio': 0.0, 'color': SYS_THEME["accent"], 'visible': True
         })
+
+    def _relayout_conn_rows(new_w=None):
+        cw = int(new_w) if (new_w and new_w > 120) else parts_canvas.winfo_width()
+        if cw <= 120:
+            cw = canvas_w_state[0]
+        else:
+            canvas_w_state[0] = cw
+        bar_x1 = max(BAR_X0 + 40, cw - 44)
+        bar_span = max(0, (bar_x1 - BAR_X0) - 2)
+        for row in conn_rows:
+            y0, y1, ym = row['y0'], row['y1'], row['ym']
+            parts_canvas.coords(row['bg_rect'], 0, y0, cw, y1)
+            parts_canvas.coords(row['bar_track'], BAR_X0, ym - 5, bar_x1, ym + 5)
+            fx1 = BAR_X0 + 1 + int(bar_span * row['ratio'])
+            parts_canvas.coords(row['bar_fill'], BAR_X0 + 1, ym - 4, fx1, ym + 4)
+            parts_canvas.coords(row['t_pct'], cw - 6, ym)
+        parts_canvas.configure(scrollregion=(0, 0, cw, max(1, slot['num_conn']) * ROW_H))
+
+    parts_canvas.bind("<Configure>", lambda e: _relayout_conn_rows(e.width))
 
     prog_win.protocol("WM_DELETE_WINDOW", hide_cmd)
 
@@ -2766,8 +2958,10 @@ def _buat_progress_window_ram():
         'btn_open': btn_open, 'lbl_title': lbl_title, 'btn_hide': btn_hide,
         'btn_details': btn_details, 'table_outer': table_outer, 'hdr_frame': hdr_frame,
         'lbl_col_n': lbl_col_n, 'lbl_col_dl': lbl_col_dl, 'lbl_col_info': lbl_col_info,
-        'lbl_col_prog': lbl_col_prog, 'parts_canvas': parts_canvas, 'parts_inner': parts_inner,
-        'conn_rows': conn_rows, 'hide_cmd': hide_cmd, 'destroy_cmd': release_to_pool,
+        'lbl_col_prog': lbl_col_prog, 'parts_canvas': parts_canvas, 'parts_inner': None,
+        'conn_rows': conn_rows, 'canvas_w_state': canvas_w_state,
+        'bar_x0': BAR_X0, 'row_h': ROW_H, 'relayout_conn_rows': _relayout_conn_rows,
+        'hide_cmd': hide_cmd, 'destroy_cmd': release_to_pool,
         'top_card': top_card, 'btn_tab_status': btn_tab_status, 'btn_tab_limiter': btn_tab_limiter,
         'switch_prog_tab': switch_prog_tab, 'var_use_limit': var_use_limit,
         'var_global_limit_chk': var_global_limit_chk, 'chk_use_limit': chk_use_limit,
@@ -2776,17 +2970,18 @@ def _buat_progress_window_ram():
         'btn_lim_apply': btn_lim_apply, 'chk_lim_global': chk_lim_global,
         'preset_btns': preset_btns, 'sync_limiter_state': _sync_limiter_widgets_state,
         'set_indeterminate': set_bar_indeterminate, 'set_anim_paused': set_bar_anim_paused,
-        'applied_theme_sig': None
+        'applied_theme_sig': None, 'applied_lang': var_bahasa.get()
     })
     _terapkan_tema_progress_slot(slot, force=True)
 
-    # Panaskan kedua tab (Speed Limiter + Download Status) di RAM agar bebas efek menggulung
-    def _warm_tabs():
-        switch_prog_tab("limiter")
-        prog_win.update_idletasks()
-        switch_prog_tab("status")
+    if prerender:
+        # Panaskan kedua tab (Speed Limiter + Download Status) di RAM agar bebas efek menggulung
+        def _warm_tabs():
+            switch_prog_tab("limiter")
+            prog_win.update_idletasks()
+            switch_prog_tab("status")
 
-    _prerender_jendela_di_ram(prog_win, w_pop, h_pop, extra_warmup_fn=_warm_tabs)
+        _prerender_jendela_di_ram(prog_win, w_pop, h_pop, extra_warmup_fn=_warm_tabs)
     return slot
 
 
@@ -2858,29 +3053,29 @@ def _terapkan_tema_progress_slot(slot, force=False):
         slot['hdr_frame'].configure(bg=bg_h)
         for hl in (slot['lbl_col_n'], slot['lbl_col_dl'], slot['lbl_col_info'], slot['lbl_col_prog']):
             hl.configure(bg=bg_h, fg=fg_t, font=(SYS_FONT, 9, "bold"))
-        slot['parts_canvas'].configure(bg=bg_b)
-        slot['parts_inner'].configure(bg=bg_b)
-
+        pc = slot['parts_canvas']
+        pc.configure(bg=bg_b)
         for idx, row in enumerate(slot['conn_rows']):
             r_bg = bg_b if idx % 2 == 0 else SYS_THEME["bg_odd"]
-            row['r_frame'].configure(bg=r_bg)
-            row['l_n'].configure(bg=r_bg, fg=fg_t)
-            row['l_dl'].configure(bg=r_bg, fg=fg_t)
-            row['l_inf'].configure(bg=r_bg, fg=fg_m, font=(SYS_FONT, 9))
-            row['p_wrap'].configure(bg=r_bg)
-            row['l_p'].configure(bg=r_bg, fg=fg_t)
-            row['bar_c'].configure(bg=bg_h, highlightbackground=SYS_THEME["border"])
+            pc.itemconfigure(row['bg_rect'], fill=r_bg)
+            pc.itemconfigure(row['t_n'], fill=fg_t)
+            pc.itemconfigure(row['t_dl'], fill=fg_t)
+            pc.itemconfigure(row['t_inf'], fill=fg_m, font=(SYS_FONT, 9))
+            pc.itemconfigure(row['bar_track'], fill=bg_h, outline=SYS_THEME["border"])
+            pc.itemconfigure(row['t_pct'], fill=fg_t)
     except Exception:
         pass
 
 
-def _isi_ulang_progress_pool_ram():
-    """Menjaga minimal 2 jendela WDB Progress selalu siap di RAM di background"""
+def _isi_ulang_progress_pool_ram(paksa=False):
+    """Menjaga 1 jendela WDB Progress siap di RAM (dipaksa saat startup warmup)."""
     try:
-        if len(preloaded_progress_pool) < 2:
-            preloaded_progress_pool.append(_buat_progress_window_ram())
-            if len(preloaded_progress_pool) < 2:
-                app.after(120, _isi_ulang_progress_pool_ram)
+        if not _APP_ALIVE[0] or len(preloaded_progress_pool) >= 1:
+            return
+        if not paksa and _user_sedang_aktif(0.7):
+            _safe_after(400, lambda: _isi_ulang_progress_pool_ram(paksa=False))
+            return
+        preloaded_progress_pool.append(_buat_progress_window_ram(prerender=True))
     except Exception:
         pass
 
@@ -2901,7 +3096,7 @@ def _ambil_slot_progress_siap_pakai():
     if preloaded_progress_pool:
         slot_ambil = preloaded_progress_pool.pop(0)
         # Isi ulang stok RAM di latar belakang agar unduhan berikutnya tetap instan
-        app.after(450, _isi_ulang_progress_pool_ram)
+        app.after(600, lambda: _isi_ulang_progress_pool_ram(paksa=False))
         return slot_ambil
 
     for old_iid, old_slot in list(progress_popups.items()):
@@ -2910,11 +3105,12 @@ def _ambil_slot_progress_siap_pakai():
             if preloaded_progress_pool:
                 return preloaded_progress_pool.pop(-1)
 
-    return _buat_progress_window_ram()
+    # Fallback langsung tanpa offscreen pre-map ganda karena jendela segera ditampilkan
+    return _buat_progress_window_ram(prerender=False)
 
 
 def init_preloaded_progress_pool():
-    _isi_ulang_progress_pool_ram()
+    _isi_ulang_progress_pool_ram(paksa=True)
 
 
 def show_progress_popup(item_id, filename):
@@ -2928,12 +3124,9 @@ def show_progress_popup(item_id, filename):
         if slot.get('indeterminate') and not active_tasks.get(item_id, {}).get('paused', False):
             slot['set_anim_paused'](False)
         prog_win = slot['window']
-        prog_win.deiconify()
-        _pasang_ikon_jendela(prog_win)
-        prog_win.attributes('-topmost', True)
-        prog_win.lift()
-        prog_win.focus_force()
-        app.after(150, lambda: [prog_win.attributes('-topmost', False), _pasang_ikon_jendela(prog_win)] if prog_win.winfo_exists() else None)
+        _tampilkan_jendela_instan(prog_win, topmost=True, topmost_ms=150)
+        if callable(slot.get('restart_monitor')):
+            slot['restart_monitor']()
         return
 
     slot = _ambil_slot_progress_siap_pakai()
@@ -2989,6 +3182,7 @@ def show_progress_popup(item_id, filename):
 
     is_init_paused = active_tasks.get(item_id, {}).get('paused', False) or any(k in init_stat for k in ("Jeda", "Paused"))
     is_init_stopped = any(k in init_stat for k in ("Selesai", "Done", "Gagal", "Failed", "Batal", "Cancel"))
+    mulai_indet = False
     if init_pct > 0.0 or is_init_paused or is_init_stopped:
         slot['set_indeterminate'](False)
         slot['max_pct'] = init_pct
@@ -2997,10 +3191,11 @@ def show_progress_popup(item_id, filename):
         pct_s = str(int(init_pct)) if float(init_pct).is_integer() else f"{init_pct:.1f}"
         slot['lbl_pct'].configure(text=f"Mengunduh: {pct_s}%" if is_id else f"Downloading: {pct_s}%")
     else:
+        slot['set_indeterminate'](False)
         slot['bar'].set(0.0)
         slot['lbl_stat'].configure(text=init_stat if init_stat else ("Menyiapkan koneksi..." if is_id else "Preparing connection..."))
         slot['lbl_pct'].configure(text="Menyiapkan..." if is_id else "Preparing...")
-        slot['set_indeterminate'](True)
+        mulai_indet = True
 
     # Sinkronkan status Speed Limiter untuk tugas ini
     cur_lim = task_data.get(item_id, {}).get('speed_limit')
@@ -3008,12 +3203,17 @@ def show_progress_popup(item_id, filename):
         cur_lim = _baca_limit_dari_cmd(cmd_list) or global_speed_limit
     cur_lim = str(cur_lim).strip().upper()
 
-    slot['btn_tab_status'].configure(text="Status unduhan" if is_id else "Download status")
-    slot['btn_tab_limiter'].configure(text="Pembatas Kecepatan" if is_id else "Speed Limiter")
-    slot['chk_use_limit'].configure(text="Gunakan Pembatas Kecepatan pada unduhan ini" if is_id else "Use Speed Limiter for this download")
-    slot['lbl_lim_max'].configure(text="Kecepatan unduh maks.:" if is_id else "Maximum download speed:")
-    slot['btn_lim_apply'].configure(text="Terapkan" if is_id else "Apply")
-    slot['chk_lim_global'].configure(text="Simpan juga sebagai batas kecepatan global" if is_id else "Also set as global speed limit for new downloads")
+    lang_now = var_bahasa.get()
+    if slot.get('applied_lang') != lang_now:
+        slot['applied_lang'] = lang_now
+        slot['btn_tab_status'].configure(text="Status unduhan" if is_id else "Download status")
+        slot['btn_tab_limiter'].configure(text="Pembatas Kecepatan" if is_id else "Speed Limiter")
+        slot['chk_use_limit'].configure(text="Gunakan Pembatas Kecepatan pada unduhan ini" if is_id else "Use Speed Limiter for this download")
+        slot['lbl_lim_max'].configure(text="Kecepatan unduh maks.:" if is_id else "Maximum download speed:")
+        slot['btn_lim_apply'].configure(text="Terapkan" if is_id else "Apply")
+        slot['chk_lim_global'].configure(text="Simpan juga sebagai batas kecepatan global" if is_id else "Also set as global speed limit for new downloads")
+        slot['lbl_col_dl'].configure(text="Diunduh" if is_id else "Downloaded")
+        slot['lbl_col_prog'].configure(text="Progres Koneksi" if is_id else "Connection Progress")
 
     slot['ent_lim_speed'].configure(state="normal")
     slot['ent_lim_speed'].delete(0, tk.END)
@@ -3023,12 +3223,12 @@ def show_progress_popup(item_id, filename):
         num_part = m_lim.group(1) if m_lim else "500"
         unit_part = "MB/s" if (m_lim and m_lim.group(2) == "M") else "KB/s"
         slot['ent_lim_speed'].insert(0, num_part)
-        slot['combo_lim_unit'].set(unit_part)
+        _set_opt_jika_beda(slot['combo_lim_unit'], unit_part)
         slot['lbl_lim_active'].configure(text=f"Aktif: {cur_lim}B/s" if is_id else f"Active: {cur_lim}B/s")
     else:
         slot['var_use_limit'].set(False)
         slot['ent_lim_speed'].insert(0, "500")
-        slot['combo_lim_unit'].set("KB/s")
+        _set_opt_jika_beda(slot['combo_lim_unit'], "KB/s")
         slot['lbl_lim_active'].configure(text="Aktif: Unlimited" if is_id else "Active: Unlimited")
     slot['var_global_limit_chk'].set(False)
     slot['sync_limiter_state']()
@@ -3047,58 +3247,87 @@ def show_progress_popup(item_id, filename):
         text=("<< Sembunyikan detail" if is_id else "<< Hide details") if slot['details_shown']
         else ("Tampilkan detail >>" if is_id else "Show details >>")
     )
-    slot['lbl_col_dl'].configure(text="Diunduh" if is_id else "Downloaded")
-    slot['lbl_col_prog'].configure(text="Progres Koneksi" if is_id else "Connection Progress")
 
+    pc = slot['parts_canvas']
+    bar_x0 = slot['bar_x0']
+    row_h = slot['row_h']
     conn_rows = slot['conn_rows']
-    for idx in range(32):
-        row = conn_rows[idx]
+    for idx, row in enumerate(conn_rows):
         if idx < num_conn:
-            if not row['packed']:
-                row['r_frame'].pack(fill="x")
-                row['packed'] = True
-            row['l_dl'].configure(text="0.000 MB")
-            row['l_inf'].configure(text="Waiting...")
-            row['l_p'].configure(text="0%")
-            row['bar_c'].coords(row['fill_rect'], 0, 0, 0, 10)
-            row['bar_c'].itemconfig(row['fill_rect'], fill=SYS_THEME["accent"])
+            if not row['visible']:
+                row['visible'] = True
+                for k_it in ('bg_rect', 't_n', 't_dl', 't_inf', 'bar_track', 'bar_fill', 't_pct'):
+                    pc.itemconfigure(row[k_it], state="normal")
+            if row['dl'] != "0.000 MB":
+                row['dl'] = "0.000 MB"
+                pc.itemconfigure(row['t_dl'], text="0.000 MB")
+            if row['inf'] != "Waiting...":
+                row['inf'] = "Waiting..."
+                pc.itemconfigure(row['t_inf'], text="Waiting...")
+            if row['pct'] != "0%":
+                row['pct'] = "0%"
+                pc.itemconfigure(row['t_pct'], text="0%")
+            row['ratio'] = 0.0
+            row['color'] = SYS_THEME["accent"]
+            pc.coords(row['bar_fill'], bar_x0 + 1, row['ym'] - 4, bar_x0 + 1, row['ym'] + 4)
+            pc.itemconfigure(row['bar_fill'], fill=SYS_THEME["accent"])
         else:
-            if row['packed']:
-                row['r_frame'].pack_forget()
-                row['packed'] = False
+            if row['visible']:
+                row['visible'] = False
+                for k_it in ('bg_rect', 't_n', 't_dl', 't_inf', 'bar_track', 'bar_fill', 't_pct'):
+                    pc.itemconfigure(row[k_it], state="hidden")
 
-    slot['parts_canvas'].yview_moveto(0.0)
+    pc.configure(scrollregion=(0, 0, slot['canvas_w_state'][0], num_conn * row_h))
+    pc.yview_moveto(0.0)
     progress_popups[item_id] = slot
 
     w_pop = 560
     h_pop = 475 if slot['details_shown'] else 255
-    prog_win.geometry(_geometri_tengah_jendela(w_pop, h_pop))
-    _pasang_ikon_jendela(prog_win)
+    _tampilkan_jendela_instan(prog_win, _geometri_tengah_jendela(w_pop, h_pop), topmost=True, topmost_ms=150)
+    if mulai_indet:
+        def _mulai_anim_indet(_iid=item_id):
+            if (
+                slot['item_id'] == _iid
+                and not slot.get('hidden')
+                and slot.get('max_pct', 0.0) <= 0.0
+                and prog_win.winfo_exists()
+            ):
+                slot['set_indeterminate'](True)
+        prog_win.after(25, _mulai_anim_indet)
 
-    prog_win.deiconify()
-    _pasang_ikon_jendela(prog_win)
-    if not IS_WAYLAND:
-        prog_win.attributes('-topmost', True)
-    prog_win.lift()
-    prog_win.focus_force()
-    app.after(150, lambda: [prog_win.attributes('-topmost', False), _pasang_ikon_jendela(prog_win)] if prog_win.winfo_exists() else None)
-
-    def update_row_bar(bar_c, fill_rect, l_p, ratio, color_hex):
+    def update_row_bar(row, ratio, color_hex):
         r = max(0.0, min(1.0, ratio))
-        w = bar_c.winfo_width()
-        h = bar_c.winfo_height()
-        if w <= 10:
-            w = 115
-        if h <= 2:
-            h = 10
-        bar_c.coords(fill_rect, 0, 0, int(w * r), h)
-        bar_c.itemconfig(fill_rect, fill=color_hex)
+        cw = slot['canvas_w_state'][0]
+        bar_x1 = max(bar_x0 + 40, cw - 44)
+        bar_span = max(0, (bar_x1 - bar_x0) - 2)
+        if abs(row['ratio'] - r) > 0.002:
+            row['ratio'] = r
+            pc.coords(row['bar_fill'], bar_x0 + 1, row['ym'] - 4, bar_x0 + 1 + int(bar_span * r), row['ym'] + 4)
+        if row['color'] != color_hex:
+            row['color'] = color_hex
+            pc.itemconfigure(row['bar_fill'], fill=color_hex)
         pct_str = f"{int(r * 100)}%"
-        if l_p.cget("text") != pct_str:
-            l_p.configure(text=pct_str)
+        if row['pct'] != pct_str:
+            row['pct'] = pct_str
+            pc.itemconfigure(row['t_pct'], text=pct_str)
+
+    def _jadwalkan_pantau(delay_ms):
+        old_mj = slot.get('monitor_job')
+        if old_mj:
+            try:
+                prog_win.after_cancel(old_mj)
+            except Exception:
+                pass
+        slot['monitor_job'] = prog_win.after(delay_ms, pantau_part_lokal)
 
     def pantau_part_lokal():
+        slot['monitor_job'] = None
         if slot['item_id'] != item_id or not prog_win.winfo_exists():
+            return
+        if slot.get('hidden'):
+            return
+        if active_tasks.get(item_id, {}).get('paused', False) and not task_data.get(item_id, {}).get('reloading_limit', False):
+            _jadwalkan_pantau(900)
             return
         is_id_now = (var_bahasa.get() == "Bahasa Indonesia")
 
@@ -3262,21 +3491,25 @@ def show_progress_popup(item_id, filename):
                     conn_infos[idx] = "Menghubungkan..." if is_id_now else "Connecting..."
                     conn_colors[idx] = col_dl
 
-        for idx in range(num_conn):
+        for idx in range(min(num_conn, len(conn_rows))):
             row = conn_rows[idx]
             dl_txt = fmt_mb_idm(conn_bytes[idx])
             inf_txt = conn_infos[idx]
-            if row['l_dl'].cget("text") != dl_txt:
-                row['l_dl'].configure(text=dl_txt)
-            if row['l_inf'].cget("text") != inf_txt:
-                row['l_inf'].configure(text=inf_txt)
-            update_row_bar(row['bar_c'], row['fill_rect'], row['l_p'], conn_ratios[idx], conn_colors[idx])
+            if len(inf_txt) > 22:
+                inf_txt = inf_txt[:21] + "…"
+            if row['dl'] != dl_txt:
+                row['dl'] = dl_txt
+                pc.itemconfigure(row['t_dl'], text=dl_txt)
+            if row['inf'] != inf_txt:
+                row['inf'] = inf_txt
+                pc.itemconfigure(row['t_inf'], text=inf_txt)
+            update_row_bar(row, conn_ratios[idx], conn_colors[idx])
 
         if item_id in active_tasks or is_reloading or not (is_done or is_failed):
-            prog_win.after(450, pantau_part_lokal)
+            _jadwalkan_pantau(450)
 
-    slot['restart_monitor'] = lambda: prog_win.after(100, pantau_part_lokal)
-    prog_win.after(150, pantau_part_lokal)
+    slot['restart_monitor'] = lambda: _jadwalkan_pantau(100)
+    _jadwalkan_pantau(150)
 
 
 # ==============================================================================
@@ -3700,51 +3933,43 @@ def tampilkan_notifikasi_selesai_wdb(item_id):
         _proses_antrean_toast()
 
 
-def init_preloaded_popup():
-    global preloaded_popup, preloaded_vars
-    if preloaded_popup is not None and preloaded_popup.winfo_exists():
-        return
+def buat_dialog_confirm_popup():
+    popup = _buat_toplevel_wdb("dialog")
+    v = {}
 
-    preloaded_popup = _buat_toplevel_wdb()
+    popup.withdraw()
+    popup.title("🚀 WDB - Download Confirmation")
 
-    # KUNCI INSTAN: Matikan animasi Window Manager sebelum digambar
-    try: preloaded_popup.attributes('-type', 'dialog')
-    except Exception: pass
+    w_pop, h_pop = 740, 525
+    wa_x, wa_y, wa_w, wa_h = _dapatkan_area_layar_notifikasi()
+    x = wa_x + max(0, (wa_w - w_pop) // 2)
+    y = wa_y + max(0, (wa_h - h_pop) // 2)
+    popup.geometry(f"{w_pop}x{h_pop}+{x}+{y}")
+    popup.minsize(740, 525)
+    popup.resizable(True, True)
 
-    preloaded_popup.withdraw()
-    preloaded_popup.title("🚀 WDB - Download Confirmation")
-
-    # Kunci geometri di tengah layar sejak awal agar tidak lompat-lompat
-    w_pop, h_pop = 740, 500
-    x = (app.winfo_screenwidth() - w_pop) // 2
-    y = (app.winfo_screenheight() - h_pop) // 2
-    preloaded_popup.geometry(f"{w_pop}x{h_pop}+{x}+{y}")
-    preloaded_popup.minsize(740, 500)
-    preloaded_popup.resizable(True, True)
-    _pasang_ikon_jendela(preloaded_popup)
-
-    preloaded_popup.configure(fg_color=SYS_THEME["bg_window"])
+    popup.configure(fg_color=SYS_THEME["bg_window"])
     is_id = (var_bahasa.get() == "Bahasa Indonesia")
 
-    lbl_cap = ctk.CTkLabel(preloaded_popup, text="Tautan media/berkas telah ditangkap dari peramban!" if is_id else "Media/file link captured from browser!", font=ctk.CTkFont(family=SYS_FONT, size=14, weight="bold"))
+    lbl_cap = ctk.CTkLabel(popup, text="Tautan media/berkas telah ditangkap dari peramban!" if is_id else "Media/file link captured from browser!", font=ctk.CTkFont(family=SYS_FONT, size=14, weight="bold"))
     lbl_cap.pack(pady=(15, 10))
 
-    f_name = ctk.CTkFrame(preloaded_popup, fg_color="transparent"); f_name.pack(fill="x", padx=20, pady=5)
+    f_name = ctk.CTkFrame(popup, fg_color="transparent"); f_name.pack(fill="x", padx=20, pady=5)
     lbl_p_name = ctk.CTkLabel(f_name, text="Nama File :" if is_id else "File Name :", width=100, anchor="w"); lbl_p_name.pack(side="left")
     ent_name = ctk.CTkEntry(f_name, text_color="#f1c40f", font=ctk.CTkFont(family=SYS_FONT, weight="bold")); ent_name.pack(side="left", fill="x", expand=True)
     ent_name.bind("<ButtonRelease-3>", lambda e: tampilkan_menu_edit(e, ent_name))
 
-    f_url = ctk.CTkFrame(preloaded_popup, fg_color="transparent"); f_url.pack(fill="x", padx=20, pady=5)
+    f_url = ctk.CTkFrame(popup, fg_color="transparent"); f_url.pack(fill="x", padx=20, pady=5)
     lbl_p_url = ctk.CTkLabel(f_url, text="Target URL :", width=100, anchor="w"); lbl_p_url.pack(side="left")
     ent_url = ctk.CTkEntry(f_url); ent_url.pack(side="left", fill="x", expand=True)
     ent_url.bind("<ButtonRelease-3>", lambda e: tampilkan_menu_edit(e, ent_url))
 
-    f_ref = ctk.CTkFrame(preloaded_popup, fg_color="transparent"); f_ref.pack(fill="x", padx=20, pady=5)
+    f_ref = ctk.CTkFrame(popup, fg_color="transparent"); f_ref.pack(fill="x", padx=20, pady=5)
     lbl_p_ref = ctk.CTkLabel(f_ref, text="Referer URL :", width=100, anchor="w"); lbl_p_ref.pack(side="left")
     ent_ref = ctk.CTkEntry(f_ref); ent_ref.pack(side="left", fill="x", expand=True)
     ent_ref.bind("<ButtonRelease-3>", lambda e: tampilkan_menu_edit(e, ent_ref))
 
-    f_cat = ctk.CTkFrame(preloaded_popup, fg_color="transparent"); f_cat.pack(fill="x", padx=20, pady=5)
+    f_cat = ctk.CTkFrame(popup, fg_color="transparent"); f_cat.pack(fill="x", padx=20, pady=5)
     lbl_p_cat = ctk.CTkLabel(f_cat, text="Kategori :" if is_id else "Category :", width=100, anchor="w"); lbl_p_cat.pack(side="left")
     c_cat = ctk.CTkOptionMenu(f_cat, values=CAT_FOLDER_VALS, dynamic_resizing=False, width=300)
     c_cat.pack(side="left", padx=(0, 14))
@@ -3756,7 +3981,7 @@ def init_preloaded_popup():
     )
     chk_p_autocat.pack(side="left")
 
-    f_loc = ctk.CTkFrame(preloaded_popup, fg_color="transparent"); f_loc.pack(fill="x", padx=20, pady=5)
+    f_loc = ctk.CTkFrame(popup, fg_color="transparent"); f_loc.pack(fill="x", padx=20, pady=5)
     lbl_p_loc = ctk.CTkLabel(f_loc, text="Lokasi :" if is_id else "Save to :", width=100, anchor="w"); lbl_p_loc.pack(side="left")
     ent_loc = ctk.CTkEntry(f_loc); ent_loc.pack(side="left", fill="x", expand=True)
     ent_loc.bind("<ButtonRelease-3>", lambda e: tampilkan_menu_edit(e, ent_loc))
@@ -3814,7 +4039,7 @@ def init_preloaded_popup():
 
     def browse_popup():
         _tutup_autocomplete_destinasi()
-        preloaded_popup.attributes('-topmost', False); preloaded_popup.update()
+        popup.attributes('-topmost', False); popup.update()
         def run_dialog():
             title_txt = "Pilih Folder Simpan" if is_id else "Select Save Folder"
             chosen = ""
@@ -3823,21 +4048,21 @@ def init_preloaded_popup():
                 if res.returncode == 0 and res.stdout.strip():
                     chosen = res.stdout.strip()
             else:
-                fol = filedialog.askdirectory(parent=preloaded_popup, title=title_txt)
+                fol = filedialog.askdirectory(parent=popup, title=title_txt)
                 if fol:
                     chosen = fol
             if chosen:
                 ent_loc.delete(0, tk.END); ent_loc.insert(0, chosen)
                 _catat_destinasi_sering(chosen)
                 _sync_cat_dari_ent_loc()
-            preloaded_popup.lift()
-            preloaded_popup.focus_force()
-        preloaded_popup.after(100, run_dialog)
+            popup.lift()
+            popup.focus_force()
+        popup.after(100, run_dialog)
 
     btn_browse_pop = ctk.CTkButton(f_loc, text="📂 Browse", width=80, command=browse_popup)
     btn_browse_pop.pack(side="left", padx=(6, 0))
 
-    f_opt1 = ctk.CTkFrame(preloaded_popup, fg_color="transparent"); f_opt1.pack(fill="x", padx=20, pady=5)
+    f_opt1 = ctk.CTkFrame(popup, fg_color="transparent"); f_opt1.pack(fill="x", padx=20, pady=5)
     lbl_p_fmt = ctk.CTkLabel(f_opt1, text="Format :", width=100, anchor="w"); lbl_p_fmt.pack(side="left")
     c_fmt = ctk.CTkOptionMenu(f_opt1, values=FORMAT_VALS, dynamic_resizing=False, width=280)
     c_fmt.pack(side="left", padx=(0, 15))
@@ -3845,7 +4070,7 @@ def init_preloaded_popup():
     c_cdc = ctk.CTkOptionMenu(f_opt1, values=CODEC_VALS, dynamic_resizing=False)
     c_cdc.pack(side="left", fill="x", expand=True)
 
-    f_opt2 = ctk.CTkFrame(preloaded_popup, fg_color="transparent"); f_opt2.pack(fill="x", padx=20, pady=5)
+    f_opt2 = ctk.CTkFrame(popup, fg_color="transparent"); f_opt2.pack(fill="x", padx=20, pady=5)
     lbl_p_bit = ctk.CTkLabel(f_opt2, text="Bitrate :", width=100, anchor="w"); lbl_p_bit.pack(side="left")
     c_bit = ctk.CTkOptionMenu(f_opt2, values=BITRATE_VALS, dynamic_resizing=False, width=90)
     c_bit.pack(side="left", padx=(0, 10))
@@ -3860,24 +4085,29 @@ def init_preloaded_popup():
     lbl_p_brw = ctk.CTkLabel(f_opt2, text="Cookies :", width=60, anchor="w"); lbl_p_brw.pack(side="left")
     c_brw = ctk.CTkOptionMenu(f_opt2, values=COOKIES_VALS, dynamic_resizing=False)
     c_brw.pack(side="left", fill="x", expand=True)
-    lbl_cookie_status = ctk.CTkLabel(f_opt2, text="", width=220, anchor="w", font=ctk.CTkFont(family=SYS_FONT, size=11))
-    lbl_cookie_status.pack(side="left", padx=(8, 0))
+
+    f_cookie_info = ctk.CTkFrame(popup, height=22, fg_color="transparent")
+    f_cookie_info.pack(fill="x", padx=20, pady=(0, 2))
+    f_cookie_info.pack_propagate(False)
+    lbl_cookie_status = ctk.CTkLabel(
+        f_cookie_info, text="", anchor="w",
+        text_color=SYS_THEME["fg_muted"],
+        font=ctk.CTkFont(family=SYS_FONT, size=11)
+    )
+    lbl_cookie_status.pack(side="left", fill="x", expand=True, padx=(100, 0))
 
     def _on_cookie_dropdown_change(*args):
         try:
-            vv = preloaded_vars
-            if vv.get('auto_setting'):
+            if v.get('auto_setting'):
                 return
-            vv['user_overridden'] = True
-            lbl = vv.get('lbl_cookie_status')
-            if lbl is not None:
-                is_id_now = (var_bahasa.get() == "Bahasa Indonesia")
-                lbl.configure(text=("Diatur manual" if is_id_now else "Manual"))
+            v['user_overridden'] = True
+            is_id_now = (var_bahasa.get() == "Bahasa Indonesia")
+            lbl_cookie_status.configure(text=("Diatur manual" if is_id_now else "Manual"))
         except Exception:
             pass
-    c_brw.bind("<<ComboboxSelected>>", _on_cookie_dropdown_change)
+    c_brw.configure(command=_on_cookie_dropdown_change)
 
-    f_chk = ctk.CTkFrame(preloaded_popup, fg_color="transparent"); f_chk.pack(fill="x", padx=20, pady=10)
+    f_chk = ctk.CTkFrame(popup, fg_color="transparent"); f_chk.pack(fill="x", padx=20, pady=10)
     v_auto = tk.BooleanVar(value=var_otomasi.get()); v_spon = tk.BooleanVar(value=var_sponsor.get())
     v_thmb = tk.BooleanVar(value=var_thumb.get()); v_subs = tk.BooleanVar(value=var_subs.get())
 
@@ -3889,20 +4119,22 @@ def init_preloaded_popup():
     def toggle_popup_setting(*args):
         try:
             idx = get_idx(c_fmt.get(), FORMAT_VALS)
-            if idx >= 10:
-                c_cdc.configure(state='disabled'); c_bit.configure(state='disabled'); c_fps.configure(state='disabled')
-                chk_p_spon.configure(state='disabled'); chk_p_thmb.configure(state='disabled'); chk_p_subs.configure(state='disabled')
-                if idx == 11: c_brw.configure(state='normal')
-                else: c_brw.configure(state='disabled')
-            else:
-                c_cdc.configure(state='normal'); c_bit.configure(state='normal'); c_brw.configure(state='normal'); c_fps.configure(state='normal')
-                chk_p_spon.configure(state='normal'); chk_p_thmb.configure(state='normal'); chk_p_subs.configure(state='normal')
+            mode_key = 11 if idx == 11 else (10 if idx >= 10 else 0)
+            if v.get('_ui_mode_state') != mode_key:
+                v['_ui_mode_state'] = mode_key
+                if idx >= 10:
+                    c_cdc.configure(state='disabled'); c_bit.configure(state='disabled'); c_fps.configure(state='disabled')
+                    chk_p_spon.configure(state='disabled'); chk_p_thmb.configure(state='disabled'); chk_p_subs.configure(state='disabled')
+                    c_brw.configure(state='normal' if idx == 11 else 'disabled')
+                else:
+                    c_cdc.configure(state='normal'); c_bit.configure(state='normal'); c_brw.configure(state='normal'); c_fps.configure(state='normal')
+                    chk_p_spon.configure(state='normal'); chk_p_thmb.configure(state='normal'); chk_p_subs.configure(state='normal')
 
             cur_loc_now = _normalisasi_path_destinasi(ent_loc.get())
             if cur_loc_now in _dapatkan_set_folder_default():
                 auto_idx = _deteksi_idx_kategori_folder(ent_url.get(), ent_name.get(), fmt_idx=idx)
                 auto_dir = _path_dari_idx_kategori(auto_idx)
-                c_cat.set(CAT_FOLDER_VALS[auto_idx])
+                _set_opt_jika_beda(c_cat, CAT_FOLDER_VALS[auto_idx])
                 if auto_dir and auto_dir != cur_loc_now:
                     ent_loc.delete(0, tk.END)
                     ent_loc.insert(0, auto_dir)
@@ -3913,13 +4145,13 @@ def init_preloaded_popup():
 
     def _batal_popup_confirm():
         _tutup_autocomplete_destinasi()
-        if preloaded_vars.get('is_batch_setup_mode'):
-            preloaded_vars['is_batch_setup_mode'] = False
+        if v.get('is_batch_setup_mode'):
+            v['is_batch_setup_mode'] = False
             batch_session['waiting_confirm'] = False
             batch_session['active'] = False
             batch_session['canceled'] = True
             batch_session['buffer'].clear()
-        preloaded_popup.withdraw()
+        _kembalikan_dialog_konfirmasi_ke_pool(popup, v)
 
     def action_download(start_now=True):
         try:
@@ -3927,37 +4159,49 @@ def init_preloaded_popup():
             combo_format.configure(state='normal'); combo_codec.configure(state='normal')
             combo_bitrate.configure(state='normal'); combo_browser.configure(state='normal'); combo_fps.configure(state='normal')
 
-            chosen_base_loc = _normalisasi_path_destinasi(ent_loc.get()) or var_lokasi.get()
+            raw_loc = ent_loc.get().strip()
+            raw_url = ent_url.get()
+            raw_ref = ent_ref.get()
+            user_filename = ent_name.get().strip()
+            is_batch_now = bool(v.get('is_batch_setup_mode'))
+            v_auto_now = v_auto.get()
+            fmt_val_now = c_fmt.get()
+            cdc_val_now = c_cdc.get()
+            bit_val_now = c_bit.get()
+            fps_val_now = c_fps.get()
+            brw_val_now = c_brw.get()
+            con_val_now = c_con.get()
+            extra_hdrs = dict(v.get('extra_headers') or {})
+
+            chosen_base_loc = _normalisasi_path_destinasi(raw_loc) or var_lokasi.get()
             var_auto_kategori.set(v_auto_cat.get())
             if not v_auto_cat.get() or chosen_base_loc not in _dapatkan_set_folder_default():
                 var_lokasi.set(chosen_base_loc)
             _catat_destinasi_sering(chosen_base_loc)
-            var_otomasi.set(v_auto.get()); var_sponsor.set(v_spon.get()); var_thumb.set(v_thmb.get()); var_subs.set(v_subs.get())
+            var_otomasi.set(v_auto_now); var_sponsor.set(v_spon.get()); var_thumb.set(v_thmb.get()); var_subs.set(v_subs.get())
 
-            combo_format.set(c_fmt.get()); combo_codec.set(c_cdc.get())
-            combo_bitrate.set(c_bit.get()); combo_fps.set(c_fps.get()); combo_browser.set(c_brw.get())
-            combo_conn.set(c_con.get())
+            _set_opt_jika_beda(combo_format, fmt_val_now); _set_opt_jika_beda(combo_codec, cdc_val_now)
+            _set_opt_jika_beda(combo_bitrate, bit_val_now); _set_opt_jika_beda(combo_fps, fps_val_now); _set_opt_jika_beda(combo_browser, brw_val_now)
+            _set_opt_jika_beda(combo_conn, con_val_now)
 
-            user_filename = ent_name.get().strip()
             toggle_settings(); simpan_sesi()
-            preloaded_popup.withdraw()
+            _kembalikan_dialog_konfirmasi_ke_pool(popup, v)
 
             # MODE KONFIRMASI FOLDER UNTUK ALL EP (BATCH)
-            if preloaded_vars.get('is_batch_setup_mode'):
-                preloaded_vars['is_batch_setup_mode'] = False
-                chosen_dir = ent_loc.get().strip() or var_lokasi.get().strip()
+            if is_batch_now:
+                chosen_dir = raw_loc or var_lokasi.get().strip()
                 raw_ser = re.sub(r"\s*\(\d+\s*Episode\)\s*$", "", user_filename, flags=re.IGNORECASE)
                 raw_ser = re.sub(r"\.(mp4|mkv|webm|ts|avi|mov)$", "", raw_ser, flags=re.IGNORECASE)
                 sub_ser = re.sub(r'[\\/:*?"<>|]+', '', raw_ser).strip()
 
-                if v_auto.get() and sub_ser:
+                if v_auto_now and sub_ser:
                     chosen_dir = os.path.join(chosen_dir, sub_ser)
 
                 os.makedirs(chosen_dir, exist_ok=True)
                 batch_session['save_dir'] = chosen_dir
                 batch_session['custom_title'] = sub_ser
-                batch_session['fmt_idx'] = get_idx(c_fmt.get(), FORMAT_VALS)
-                batch_session['brw_idx'] = get_idx(c_brw.get(), COOKIES_VALS)
+                batch_session['fmt_idx'] = get_idx(fmt_val_now, FORMAT_VALS)
+                batch_session['brw_idx'] = get_idx(brw_val_now, COOKIES_VALS)
                 batch_session['start_now'] = start_now
                 batch_session['waiting_confirm'] = False
                 batch_session['canceled'] = False
@@ -3975,23 +4219,27 @@ def init_preloaded_popup():
                 perbarui_zebra_dan_status()
                 return
 
-            var_url.set(ent_url.get()); var_referer.set(ent_ref.get())
-            extra_hdrs = preloaded_vars.get('extra_headers') or {}
-            preloaded_vars['extra_headers'] = {}
-
-            item_id = mulai_unduh(start_now=start_now, custom_filename=user_filename, override_dir=chosen_base_loc, extra_headers=extra_hdrs)
+            item_id = mulai_unduh(
+                start_now=start_now,
+                custom_filename=user_filename,
+                override_dir=chosen_base_loc,
+                skip_save_sesi=True,
+                extra_headers=extra_hdrs,
+                override_url=raw_url,
+                override_ref=raw_ref,
+            )
             if start_now and item_id:
                 try:
                     final_name = bersihkan_ikon_nama(tree.item(item_id, "values")[0])
                 except Exception:
-                    final_name = user_filename if user_filename else ent_url.get()
+                    final_name = user_filename if user_filename else raw_url
                 show_progress_popup(item_id, final_name)
             else:
                 gain_focus()
         except Exception as e:
             messagebox.showerror("Download Error", f"Sistem tidak bisa mentransfer data: {str(e)}")
 
-    f_btn = ctk.CTkFrame(preloaded_popup, fg_color="transparent"); f_btn.pack(pady=10)
+    f_btn = ctk.CTkFrame(popup, fg_color="transparent"); f_btn.pack(pady=10)
     btn_dl_now = ctk.CTkButton(f_btn, text="⬇️ Unduh Sekarang" if is_id else "⬇️ Download Now", font=ctk.CTkFont(family=SYS_FONT, weight="bold"), command=lambda: action_download(start_now=True))
     btn_dl_now.pack(side="left", padx=10, ipady=5)
     btn_dl_later = ctk.CTkButton(f_btn, text="⏳ Unduh Nanti" if is_id else "⏳ Download Later", fg_color="#E67E22", hover_color="#D35400", font=ctk.CTkFont(family=SYS_FONT, weight="bold"), command=lambda: action_download(start_now=False))
@@ -3999,15 +4247,19 @@ def init_preloaded_popup():
     btn_cancel_pop = ctk.CTkButton(f_btn, text="Batal" if is_id else "Cancel", fg_color="gray", hover_color="#555555", command=_batal_popup_confirm)
     btn_cancel_pop.pack(side="left", padx=10, ipady=5)
 
-    preloaded_popup.protocol("WM_DELETE_WINDOW", _batal_popup_confirm)
+    popup.protocol("WM_DELETE_WINDOW", _batal_popup_confirm)
 
-    preloaded_vars = {
+    v.clear()
+    v.update({
+        'popup': popup,
         'ent_name': ent_name, 'ent_url': ent_url, 'ent_ref': ent_ref, 'ent_loc': ent_loc,
         'c_cat': c_cat, 'v_auto_cat': v_auto_cat, 'chk_p_autocat': chk_p_autocat, 'lbl_p_cat': lbl_p_cat,
         'btn_loc_drop': btn_loc_drop,
         'c_fmt': c_fmt, 'c_cdc': c_cdc, 'c_bit': c_bit, 'c_fps': c_fps, 'c_con': c_con, 'c_brw': c_brw,
         'lbl_cookie_status': lbl_cookie_status,
         'user_overridden': False, 'auto_setting': False, 'hints': {},
+        'probe_gen': 0, 'is_batch_setup_mode': False, 'extra_headers': {},
+        'applied_theme_sig': None, 'applied_lang': var_bahasa.get(), '_ui_mode_state': 0, '_in_pool': False,
         'v_auto': v_auto, 'v_spon': v_spon, 'v_thmb': v_thmb, 'v_subs': v_subs,
         'toggle_fn': toggle_popup_setting,
         'lbl_cap': lbl_cap,
@@ -4016,21 +4268,188 @@ def init_preloaded_popup():
         'menus': (c_cat, c_fmt, c_cdc, c_bit, c_fps, c_con, c_brw),
         'checks': (chk_p_autocat, chk_p_auto, chk_p_spon, chk_p_thmb, chk_p_subs),
         'btn_browse': btn_browse_pop, 'btn_dl_now': btn_dl_now, 'btn_dl_later': btn_dl_later, 'btn_cancel': btn_cancel_pop
-    }
-    _terapkan_tema_confirm_popup()
-    _prerender_jendela_di_ram(preloaded_popup, w_pop, h_pop, x, y)
+    })
+    _set_opt_jika_beda(c_fmt, combo_format.get())
+    _set_opt_jika_beda(c_cdc, combo_codec.get())
+    _set_opt_jika_beda(c_bit, combo_bitrate.get())
+    _set_opt_jika_beda(c_fps, combo_fps.get())
+    _set_opt_jika_beda(c_con, combo_conn.get())
+    _set_opt_jika_beda(c_brw, combo_browser.get())
+    _terapkan_tema_confirm_popup(popup, v, force=True)
+    _prerender_jendela_di_ram(popup, w_pop, h_pop, x, y)
+    return popup, v
 
 
-def _terapkan_tema_confirm_popup():
-    """Menyelaraskan warna, aksen, dan font jendela Download Confirmation dengan SYS_THEME"""
-    if preloaded_popup is None or not preloaded_popup.winfo_exists() or not preloaded_vars:
+def _factory_confirm_pool_inst():
+    popup, v = buat_dialog_confirm_popup()
+    inst = {'popup': popup, 'vars': v}
+    v['_pool_inst'] = inst
+    return inst
+
+
+def _reset_confirm_pool_inst(inst):
+    if not isinstance(inst, dict):
         return
+    popup = inst.get('popup')
+    v = inst.get('vars')
+    if isinstance(v, dict):
+        v['probe_gen'] = int(v.get('probe_gen', 0)) + 1
+        v['user_overridden'] = False
+        v['auto_setting'] = False
+        v['hints'] = {}
+        v['extra_headers'] = {}
+        v['is_batch_setup_mode'] = False
+        v['dialog_entry'] = None
+        v['dialog_url'] = ""
+        try:
+            if popup is not None and popup.winfo_exists():
+                for ek in ('ent_name', 'ent_url', 'ent_ref', 'ent_loc'):
+                    ew = v.get(ek)
+                    if ew is not None:
+                        ew.delete(0, tk.END)
+                lbl_cs = v.get('lbl_cookie_status')
+                if lbl_cs is not None:
+                    lbl_cs.configure(text="")
+        except Exception:
+            pass
     try:
-        v = preloaded_vars
-        preloaded_popup.configure(fg_color=SYS_THEME["bg_window"])
+        if popup is not None and popup.winfo_exists():
+            popup.withdraw()
+    except Exception:
+        pass
+
+
+def _destroy_confirm_pool_inst(inst):
+    if not isinstance(inst, dict):
+        return
+    popup = inst.get('popup')
+    try:
+        if popup is not None and popup.winfo_exists():
+            popup.destroy()
+    except Exception:
+        pass
+
+
+_confirm_dialog_pool = PoolRecycleDialog(
+    factory=_factory_confirm_pool_inst,
+    max_size=4,
+    reset_fn=_reset_confirm_pool_inst,
+    destroy_fn=_destroy_confirm_pool_inst,
+)
+
+
+def _kembalikan_dialog_konfirmasi_ke_pool(popup, v):
+    if isinstance(v, dict) and v.get('_in_pool'):
+        return
+    if isinstance(v, dict):
+        v['_in_pool'] = True
+        v['probe_gen'] = int(v.get('probe_gen', 0)) + 1
+    _hapus_dialog_konfirmasi_popup(popup)
+    try:
+        if popup is not None and popup.winfo_exists():
+            popup.withdraw()
+    except Exception:
+        pass
+    inst = v.get('_pool_inst') if isinstance(v, dict) else None
+    if inst is not None:
+        _confirm_dialog_pool.release(inst)
+    else:
+        try:
+            if popup is not None and popup.winfo_exists():
+                popup.destroy()
+        except Exception:
+            pass
+
+
+def _hitung_geometri_confirm_cascade(entry, w_pop=740, h_pop=525):
+    if IS_WAYLAND:
+        return f"{w_pop}x{h_pop}"
+    wa_x, wa_y, wa_w, wa_h = _dapatkan_area_layar_notifikasi()
+    base_x = wa_x + max(0, (wa_w - w_pop) // 2)
+    base_y = wa_y + max(0, (wa_h - h_pop) // 2)
+    off_x, off_y = entry.get("posisi", (0, 0))
+    x = min(max(wa_x + 8, base_x + off_x), max(wa_x + 8, wa_x + wa_w - w_pop - 8))
+    y = min(max(wa_y + 8, base_y + off_y), max(wa_y + 8, wa_y + wa_h - h_pop - 8))
+    return f"{w_pop}x{h_pop}+{x}+{y}"
+
+
+def _sinkronkan_bahasa_confirm_popup(v):
+    lang_now = var_bahasa.get()
+    if v.get('applied_lang') == lang_now:
+        return
+    v['applied_lang'] = lang_now
+    is_id = (lang_now == "Bahasa Indonesia")
+    v['c_cat'].configure(values=CAT_FOLDER_VALS)
+    v['c_fmt'].configure(values=FORMAT_VALS)
+    v['c_cdc'].configure(values=CODEC_VALS)
+    v['c_brw'].configure(values=COOKIES_VALS)
+    v['lbl_p_cat'].configure(text="Kategori :" if is_id else "Category :")
+    v['chk_p_autocat'].configure(text="Folder Kategori Default (~/Downloads)" if is_id else "Default Category Folder (~/Downloads)")
+    v['lbls'][0].configure(text="Nama File :" if is_id else "File Name :")
+    v['lbls'][4].configure(text="Lokasi :" if is_id else "Save to :")
+    v['lbls'][9].configure(text="Koneksi :" if is_id else "Conn :")
+    v['checks'][2].configure(text="Hapus Iklan" if is_id else "Remove Ads")
+    v['btn_dl_now'].configure(text="⬇️ Unduh Sekarang" if is_id else "⬇️ Download Now")
+    v['btn_dl_later'].configure(text="⏳ Unduh Nanti" if is_id else "⏳ Download Later")
+    v['btn_cancel'].configure(text="Batal" if is_id else "Cancel")
+
+
+def _prewarm_confirm_pool(target=1, paksa=False):
+    if not _APP_ALIVE[0]:
+        return
+    if _confirm_dialog_pool.size() >= target:
+        return
+    if not paksa and _user_sedang_aktif(0.7):
+        _safe_after(400, lambda t=target: _prewarm_confirm_pool(t, paksa=False))
+        return
+    inst = _factory_confirm_pool_inst()
+    inst['vars']['_in_pool'] = True
+    _confirm_dialog_pool.release(inst)
+    if _confirm_dialog_pool.size() < target:
+        _safe_after(450, lambda t=target: _prewarm_confirm_pool(t, paksa=False))
+
+
+def init_preloaded_popup():
+    _prewarm_confirm_pool(1, paksa=True)
+
+
+def _ambil_standby_confirm_dialog():
+    """Mengambil instance dari PoolRecycleDialog (tanpa membuat baru saat stok tersedia)."""
+    for _ in range(5):
+        inst = _confirm_dialog_pool.acquire()
+        popup = inst.get('popup')
+        v = inst.get('vars')
+        try:
+            if popup is not None and popup.winfo_exists() and isinstance(v, dict):
+                v['_in_pool'] = False
+                if _confirm_dialog_pool.size() < 1:
+                    _safe_after(350, lambda: _prewarm_confirm_pool(1))
+                return popup, v
+        except Exception:
+            pass
+        _destroy_confirm_pool_inst(inst)
+    popup, v = buat_dialog_confirm_popup()
+    inst = {'popup': popup, 'vars': v}
+    v['_pool_inst'] = inst
+    v['_in_pool'] = False
+    return popup, v
+
+
+def _terapkan_tema_confirm_popup(popup=None, v=None, force=False):
+    """Menyelaraskan warna, aksen, dan font jendela Download Confirmation hanya jika tema berubah."""
+    if popup is None or not popup.winfo_exists() or not v:
+        return
+    cur_sig = (SYS_THEME["theme_name"], SYS_THEME["icon_theme"], SYS_FONT, SYS_THEME["accent"], SYS_THEME["is_dark"])
+    if not force and v.get('applied_theme_sig') == cur_sig:
+        return
+    v['applied_theme_sig'] = cur_sig
+    try:
+        popup.configure(fg_color=SYS_THEME["bg_window"])
         v['lbl_cap'].configure(text_color=SYS_THEME["fg_text"], font=ctk.CTkFont(family=SYS_FONT, size=14, weight="bold"))
         for lb in v['lbls']:
             lb.configure(text_color=SYS_THEME["fg_text"], font=ctk.CTkFont(family=SYS_FONT, size=12))
+        if v.get('lbl_cookie_status') is not None:
+            v['lbl_cookie_status'].configure(text_color=SYS_THEME["fg_muted"], font=ctk.CTkFont(family=SYS_FONT, size=11))
 
         v['ent_name'].configure(
             fg_color=SYS_THEME["bg_base"], border_color=SYS_THEME["border"],
@@ -4063,9 +4482,49 @@ def _terapkan_tema_confirm_popup():
         pass
 
 
+def _buka_atau_siapkan_dialog_confirm(url_baru, cap_txt, is_batch, extra_headers=None, hints=None):
+    """Membuka dialog baru dari pool atau memfokuskan dialog aktif untuk URL yang sama."""
+    entry, is_new = _dialog_konfirmasi_registry.buka_atau_fokus(url_baru)
+    if not is_new:
+        popup = entry.get("popup")
+        if popup is not None and popup.winfo_exists():
+            _tampilkan_jendela_instan(popup, topmost=False)
+        return None, None, None
+    popup, v = _ambil_standby_confirm_dialog()
+    entry["popup"] = popup
+    entry["vars"] = v
+    v["dialog_entry"] = entry
+    v["dialog_url"] = url_baru
+    _terapkan_tema_confirm_popup(popup, v)
+
+    v['is_batch_setup_mode'] = is_batch
+    v['extra_headers'] = dict(extra_headers) if isinstance(extra_headers, dict) else {}
+    v['hints'] = dict(hints) if isinstance(hints, dict) else {}
+    v['user_overridden'] = False
+    v['auto_setting'] = False
+    if v['lbl_cap'].cget("text") != cap_txt:
+        v['lbl_cap'].configure(text=cap_txt)
+    _sinkronkan_bahasa_confirm_popup(v)
+    return entry, popup, v
+
+
+def _finalisasi_tampil_dialog_confirm(entry, popup, v, url_baru, referer_baru, fmt_val, brw_val):
+    """Menyelaraskan opsi dropdown/checkbox, memulai deteksi cookies, lalu menampilkan dialog."""
+    _set_opt_jika_beda(v['c_fmt'], fmt_val); _set_opt_jika_beda(v['c_cdc'], combo_codec.get())
+    _set_opt_jika_beda(v['c_bit'], combo_bitrate.get()); _set_opt_jika_beda(v['c_fps'], combo_fps.get())
+    _set_opt_jika_beda(v['c_con'], combo_conn.get()); _set_opt_jika_beda(v['c_brw'], brw_val)
+
+    v['v_auto'].set(var_otomasi.get()); v['v_spon'].set(var_sponsor.get())
+    v['v_thmb'].set(var_thumb.get()); v['v_subs'].set(var_subs.get())
+    v['toggle_fn']()
+
+    _jalankan_deteksi_cookies_popup(url_baru, referer_baru or url_baru, v.get('hints'), v=v, popup=popup)
+    _tampilkan_jendela_instan(popup, _hitung_geometri_confirm_cascade(entry, 740, 525))
+
+
 def tampilkan_popup_batch_setup(url_baru, referer_baru="", batch_label="", extra_headers=None, hints=None):
     """Membuka jendela Download Confirmation lebih dulu saat All Ep diklik agar user memilih folder simpan"""
-    global preloaded_popup, preloaded_vars, last_popup_time
+    global last_popup_time
     last_popup_time = time.time()
 
     batch_session['waiting_confirm'] = True
@@ -4074,29 +4533,16 @@ def tampilkan_popup_batch_setup(url_baru, referer_baru="", batch_label="", extra
     batch_session['custom_title'] = ''
     batch_session['buffer'].clear()
 
-    if preloaded_popup is None or not preloaded_popup.winfo_exists():
-        init_preloaded_popup()
-    else:
-        _terapkan_tema_confirm_popup()
-
     is_id = (var_bahasa.get() == "Bahasa Indonesia")
-    v = preloaded_vars
-    v['is_batch_setup_mode'] = True
-    v['hints'] = dict(hints) if isinstance(hints, dict) else {}
-    v['user_overridden'] = False
-    v['auto_setting'] = False
-    v['extra_headers'] = dict(extra_headers) if isinstance(extra_headers, dict) else {}
-    v['lbl_cap'].configure(
-        text="Pilih folder simpan & pengaturan untuk Unduhan Massal (All Ep)!" if is_id
+    cap_txt = (
+        "Pilih folder simpan & pengaturan untuk Unduhan Massal (All Ep)!" if is_id
         else "Choose save folder & settings for Batch Download (All Ep)!"
     )
-
-    v['c_cat'].configure(values=CAT_FOLDER_VALS)
-    v['lbl_p_cat'].configure(text="Kategori :" if is_id else "Category :")
-    v['chk_p_autocat'].configure(text="Folder Kategori Default (~/Downloads)" if is_id else "Default Category Folder (~/Downloads)")
-    v['c_fmt'].configure(values=FORMAT_VALS)
-    v['c_cdc'].configure(values=CODEC_VALS)
-    v['c_brw'].configure(values=COOKIES_VALS)
+    entry, popup, v = _buka_atau_siapkan_dialog_confirm(
+        url_baru, cap_txt, is_batch=True, extra_headers=extra_headers, hints=hints
+    )
+    if entry is None:
+        return
 
     clean_page_url = url_baru.split("#wdb_batch_setup=")[0]
     v['ent_name'].delete(0, tk.END)
@@ -4107,10 +4553,10 @@ def tampilkan_popup_batch_setup(url_baru, referer_baru="", batch_label="", extra
     v['v_auto_cat'].set(var_auto_kategori.get())
     if var_auto_kategori.get():
         loc_batch = _path_dari_idx_kategori(4)  # Videos
-        v['c_cat'].set(CAT_FOLDER_VALS[4])
+        _set_opt_jika_beda(v['c_cat'], CAT_FOLDER_VALS[4])
     else:
         loc_batch = var_lokasi.get()
-        v['c_cat'].set(CAT_FOLDER_VALS[_idx_kategori_dari_path(loc_batch)])
+        _set_opt_jika_beda(v['c_cat'], CAT_FOLDER_VALS[_idx_kategori_dari_path(loc_batch)])
     v['ent_loc'].delete(0, tk.END); v['ent_loc'].insert(0, loc_batch)
 
     is_tt = "tiktok.com" in clean_page_url.lower()
@@ -4119,26 +4565,7 @@ def tampilkan_popup_batch_setup(url_baru, referer_baru="", batch_label="", extra
     if is_tt and get_idx(brw_def, COOKIES_VALS) == 0:
         brw_def = COOKIES_VALS[3]
 
-    v['c_fmt'].set(fmt_def); v['c_cdc'].set(combo_codec.get())
-    v['c_bit'].set(combo_bitrate.get()); v['c_fps'].set(combo_fps.get())
-    v['c_con'].set(combo_conn.get()); v['c_brw'].set(brw_def)
-
-    v['v_auto'].set(var_otomasi.get()); v['v_spon'].set(var_sponsor.get())
-    v['v_thmb'].set(var_thumb.get()); v['v_subs'].set(var_subs.get())
-    v['toggle_fn']()
-
-    _jalankan_deteksi_cookies_popup(url_baru, referer_baru or url_baru, v.get('hints'))
-
-    w_pop, h_pop = 740, 500
-    preloaded_popup.geometry(_geometri_tengah_jendela(w_pop, h_pop))
-    _pasang_ikon_jendela(preloaded_popup)
-
-    preloaded_popup.deiconify()
-    if not IS_WAYLAND:
-        preloaded_popup.attributes('-topmost', True)
-    preloaded_popup.lift()
-    preloaded_popup.focus_force()
-    app.after(200, lambda: preloaded_popup.attributes('-topmost', False) if preloaded_popup.winfo_exists() else None)
+    _finalisasi_tampil_dialog_confirm(entry, popup, v, url_baru, referer_baru, fmt_def, brw_def)
 
 
 def _map_sumber_cookies_ke_nilai_dropdown(source):
@@ -4164,10 +4591,9 @@ def _map_sumber_cookies_ke_nilai_dropdown(source):
         return COOKIES_VALS[0]
 
 
-def _set_status_label_cookies(res, is_id):
+def _set_status_label_cookies(res, is_id, v=None):
     try:
-        v = preloaded_vars
-        lbl = v.get('lbl_cookie_status')
+        lbl = v.get('lbl_cookie_status') if isinstance(v, dict) else None
         if lbl is None:
             return
         butuh = res.get('butuh_cookies') if isinstance(res, dict) else getattr(res, 'butuh_cookies', None)
@@ -4180,16 +4606,10 @@ def _set_status_label_cookies(res, is_id):
                 teks = ("Cookies disarankan: " + str(alasan)) if is_id else ("Cookies recommended: " + str(alasan))
             else:
                 teks = ("Cookies diperlukan: " + str(alasan)) if is_id else ("Cookies required: " + str(alasan))
-        elif butuh is False:
-            if tingkat == "checking":
-                teks = ("Memeriksa kebutuhan cookies...") if is_id else ("Checking cookie requirement...")
-            else:
-                teks = ("Publik (tanpa cookies)") if is_id else ("Public (no cookies)")
+        elif tingkat == "checking":
+            teks = ("Memeriksa kebutuhan cookies...") if is_id else ("Checking cookie requirement...")
         else:
-            if tingkat == "checking":
-                teks = ("Memeriksa kebutuhan cookies...") if is_id else ("Checking cookie requirement...")
-            else:
-                teks = ("Publik (tanpa cookies)") if is_id else ("Public (no cookies)")
+            teks = ("Publik (tanpa cookies)") if is_id else ("Public (no cookies)")
         if v.get('user_overridden'):
             teks = ("Diatur manual") if is_id else ("Manual")
         lbl.configure(text=teks)
@@ -4197,97 +4617,89 @@ def _set_status_label_cookies(res, is_id):
         pass
 
 
-def _jalankan_deteksi_cookies_popup(url, referer, hints=None):
+def _jalankan_deteksi_cookies_popup(url, referer, hints=None, v=None, popup=None):
     try:
-        v = preloaded_vars
-        if not v:
+        if not isinstance(v, dict) or not v:
             return
         is_id = (var_bahasa.get() == "Bahasa Indonesia")
         hints = hints if isinstance(hints, dict) else (v.get('hints') or {})
         from wdb_engine import deteksi_kebutuhan_cookies, probe_kebutuhan_cookies_async, pilih_sumber_cookies_otomatis
+
+        def _terapkan_hasil_cookies_ke_ui(res_obj, pref_brw, is_id_now):
+            if not v.get('user_overridden'):
+                butuh = res_obj.get('butuh_cookies') if isinstance(res_obj, dict) else getattr(res_obj, 'butuh_cookies', None)
+                if butuh is True:
+                    src = pilih_sumber_cookies_otomatis(
+                        preferensi_terakhir=pref_brw,
+                        browser_hint=hints.get('browser_hint', '') if isinstance(hints, dict) else '',
+                        cookies_file=os.path.join(CONFIG_DIR, 'cookies.txt'),
+                    )
+                    val = _map_sumber_cookies_ke_nilai_dropdown(src)
+                    v['auto_setting'] = True
+                    _set_opt_jika_beda(v['c_brw'], val)
+                    v['auto_setting'] = False
+                elif butuh is False:
+                    v['auto_setting'] = True
+                    _set_opt_jika_beda(v['c_brw'], COOKIES_VALS[0])
+                    v['auto_setting'] = False
+            _set_status_label_cookies(res_obj, is_id_now, v=v)
+
         res = deteksi_kebutuhan_cookies(url, referer=referer or url, headers=None, hints=hints)
-        # sinkron: set dropdown awal jika belum override
-        if not v.get('user_overridden'):
-            butuh = res.get('butuh_cookies') if isinstance(res, dict) else getattr(res, 'butuh_cookies', None)
-            if butuh is True:
-                src = pilih_sumber_cookies_otomatis(
-                    preferensi_terakhir=combo_browser.get(),
-                    browser_hint=hints.get('browser_hint', '') if isinstance(hints, dict) else '',
-                    cookies_file=os.path.join(CONFIG_DIR, 'cookies.txt'),
-                )
-                val = _map_sumber_cookies_ke_nilai_dropdown(src)
-                v['auto_setting'] = True
-                v['c_brw'].set(val)
-                v['auto_setting'] = False
-            elif butuh is False:
-                v['auto_setting'] = True
-                v['c_brw'].set(COOKIES_VALS[0])
-                v['auto_setting'] = False
-        _set_status_label_cookies(res, is_id)
+        _terapkan_hasil_cookies_ke_ui(res, combo_browser.get(), is_id)
 
         perlu_probe = res.get('perlu_probe') if isinstance(res, dict) else getattr(res, 'perlu_probe', False)
         if perlu_probe and not v.get('user_overridden'):
-            def _worker():
+            allow_insecure = bool(var_insecure_tls.get())
+            pref_brw_now = combo_browser.get()
+            probe_gen = int(v.get('probe_gen', 0)) + 1
+            v['probe_gen'] = probe_gen
+
+            def _worker(_url=url, _ref=referer or url, _insec=allow_insecure, _gen=probe_gen, _pref=pref_brw_now):
                 try:
                     probe_res = probe_kebutuhan_cookies_async(
-                        url, referer=referer or url, headers=None,
-                        allow_insecure_tls=var_insecure_tls.get(), timeout=3.5,
+                        _url, referer=_ref, headers=None,
+                        allow_insecure_tls=_insec, timeout=3.5,
                     )
                 except Exception:
                     probe_res = None
+
                 def _apply():
                     try:
-                        vv = preloaded_vars
-                        if not vv or not preloaded_popup or not preloaded_popup.winfo_exists():
+                        if not v or not popup or not popup.winfo_exists():
+                            return
+                        if v.get('_in_pool') or v.get('probe_gen') != _gen:
                             return
                         is_id_now = (var_bahasa.get() == "Bahasa Indonesia")
-                        if vv.get('user_overridden'):
-                            lbl = vv.get('lbl_cookie_status')
+                        if v.get('user_overridden'):
+                            lbl = v.get('lbl_cookie_status')
                             if lbl is not None:
                                 lbl.configure(text=("Diatur manual" if is_id_now else "Manual"))
                             return
                         if probe_res is None:
                             return
-                        pbutuh = probe_res.get('butuh_cookies') if isinstance(probe_res, dict) else getattr(probe_res, 'butuh_cookies', None)
-                        if pbutuh is True:
-                            src = pilih_sumber_cookies_otomatis(
-                                preferensi_terakhir=combo_browser.get(),
-                                browser_hint=(vv.get('hints') or {}).get('browser_hint', '') if isinstance(vv.get('hints'), dict) else '',
-                                cookies_file=os.path.join(CONFIG_DIR, 'cookies.txt'),
-                            )
-                            val = _map_sumber_cookies_ke_nilai_dropdown(src)
-                            vv['auto_setting'] = True
-                            vv['c_brw'].set(val)
-                            vv['auto_setting'] = False
-                        elif pbutuh is False:
-                            vv['auto_setting'] = True
-                            vv['c_brw'].set(COOKIES_VALS[0])
-                            vv['auto_setting'] = False
-                        _set_status_label_cookies(probe_res, is_id_now)
+                        _terapkan_hasil_cookies_ke_ui(probe_res, _pref, is_id_now)
                     except Exception:
                         pass
-                try:
-                    preloaded_popup.after(0, _apply)
-                except Exception:
-                    pass
+
+                _post_ui(_apply)
+
             threading.Thread(target=_worker, daemon=True).start()
     except Exception:
         pass
 
 
+_CIRI_FILE_LANGSUNG = ('.pdf', '.zip', '.rar', '.iso', '.exe', '.apk', '.tar', '.gz', '.7z', '.doc', 'filename=', '.epub')
+_CIRI_HOST_PAKSA_CF = ('z-library', 'romsforever', '__cf_chl_tk=')
+
+
 def tampilkan_popup_xdm(url_baru, referer_baru="", filename_baru="", extra_headers=None, hints=None):
-    global preloaded_popup, preloaded_vars, last_popup_time
-    sekarang = time.time()
-    if sekarang - last_popup_time < 1.0:
-        return
-    last_popup_time = sekarang
+    global last_popup_time
+    last_popup_time = time.time()
 
     teks_deteksi = (url_baru + " " + filename_baru).lower()
-    ciri = ['.pdf', '.zip', '.rar', '.iso', '.exe', '.apk', '.tar', '.gz', '.7z', '.doc', 'filename=', '.epub']
-
     url_low = url_baru.lower()
     is_tiktok_cdn = any(k in url_low for k in ('tiktok.com/video/tos', 'tiktokcdn', 'byteoversea', 'ibytedtos', 'mime_type=video_'))
-    is_file = any(c in teks_deteksi for c in ciri) and 'youtube.com' not in teks_deteksi and 'youtu.be' not in teks_deteksi and not is_tiktok_cdn
+    is_file = any(c in teks_deteksi for c in _CIRI_FILE_LANGSUNG) and 'youtube.com' not in teks_deteksi and 'youtu.be' not in teks_deteksi and not is_tiktok_cdn
     is_raw_media = any(c in teks_deteksi for c in ['.m3u8', '.mp4', '.ts']) and not is_tiktok_cdn
     brw_default = COOKIES_VALS[0] if is_raw_media else combo_browser.get()
 
@@ -4296,7 +4708,7 @@ def tampilkan_popup_xdm(url_baru, referer_baru="", filename_baru="", extra_heade
         if get_idx(brw_default, COOKIES_VALS) == 0:
             brw_default = COOKIES_VALS[3]
     elif is_file:
-        if "z-library" in teks_deteksi or "romsforever" in teks_deteksi or "__cf_chl_tk=" in teks_deteksi:
+        if any(h in teks_deteksi for h in _CIRI_HOST_PAKSA_CF):
             fmt_default = FORMAT_VALS[11]
             brw_default = COOKIES_VALS[3]
         else:
@@ -4304,28 +4716,16 @@ def tampilkan_popup_xdm(url_baru, referer_baru="", filename_baru="", extra_heade
     else:
         fmt_default = combo_format.get()
 
-    if preloaded_popup is None or not preloaded_popup.winfo_exists():
-        init_preloaded_popup()
-    else:
-        _terapkan_tema_confirm_popup()
-
     is_id_now = (var_bahasa.get() == "Bahasa Indonesia")
-    v = preloaded_vars
-    v['is_batch_setup_mode'] = False
-    v['extra_headers'] = dict(extra_headers) if isinstance(extra_headers, dict) else {}
-    v['hints'] = dict(hints) if isinstance(hints, dict) else {}
-    v['user_overridden'] = False
-    v['auto_setting'] = False
-    v['lbl_cap'].configure(
-        text="Tautan media/berkas telah ditangkap dari peramban!" if is_id_now
+    cap_txt = (
+        "Tautan media/berkas telah ditangkap dari peramban!" if is_id_now
         else "Media/file link captured from browser!"
     )
-    v['c_cat'].configure(values=CAT_FOLDER_VALS)
-    v['lbl_p_cat'].configure(text="Kategori :" if is_id_now else "Category :")
-    v['chk_p_autocat'].configure(text="Folder Kategori Default (~/Downloads)" if is_id_now else "Default Category Folder (~/Downloads)")
-    v['c_fmt'].configure(values=FORMAT_VALS)
-    v['c_cdc'].configure(values=CODEC_VALS)
-    v['c_brw'].configure(values=COOKIES_VALS)
+    entry, popup, v = _buka_atau_siapkan_dialog_confirm(
+        url_baru, cap_txt, is_batch=False, extra_headers=extra_headers, hints=hints
+    )
+    if entry is None:
+        return
 
     v['ent_name'].delete(0, tk.END)
     if filename_baru:
@@ -4348,40 +4748,20 @@ def tampilkan_popup_xdm(url_baru, referer_baru="", filename_baru="", extra_heade
         else:
             loc_awal = var_lokasi.get()
             cat_awal_idx = _idx_kategori_dari_path(loc_awal)
-    v['c_cat'].set(CAT_FOLDER_VALS[cat_awal_idx])
+    _set_opt_jika_beda(v['c_cat'], CAT_FOLDER_VALS[cat_awal_idx])
     v['ent_loc'].delete(0, tk.END); v['ent_loc'].insert(0, loc_awal)
 
-    v['c_fmt'].set(fmt_default); v['c_cdc'].set(combo_codec.get())
-    v['c_bit'].set(combo_bitrate.get()); v['c_fps'].set(combo_fps.get())
-    v['c_con'].set(combo_conn.get()); v['c_brw'].set(brw_default)
-
-    v['v_auto'].set(var_otomasi.get()); v['v_spon'].set(var_sponsor.get())
-    v['v_thmb'].set(var_thumb.get()); v['v_subs'].set(var_subs.get())
-    v['toggle_fn']()
-
-    _jalankan_deteksi_cookies_popup(url_baru, referer_baru or url_baru, v.get('hints'))
-
-    w_pop = 740; h_pop = 500
-    preloaded_popup.geometry(_geometri_tengah_jendela(w_pop, h_pop))
-    _pasang_ikon_jendela(preloaded_popup)
-
-    preloaded_popup.deiconify()
-    if not IS_WAYLAND:
-        preloaded_popup.attributes('-topmost', True)
-    preloaded_popup.lift()
-    preloaded_popup.focus_force()
-    app.after(200, lambda: preloaded_popup.attributes('-topmost', False) if preloaded_popup.winfo_exists() else None)
+    _finalisasi_tampil_dialog_confirm(entry, popup, v, url_baru, referer_baru, fmt_default, brw_default)
 
 
 def deteksi_tipe_url(*args):
     try:
         url = var_url.get().lower()
-        ciri = ['.pdf', '.zip', '.rar', '.iso', '.exe', '.apk', '.tar', '.gz', '.7z', '.doc', 'filename=', '.epub']
-        if any(c in url for c in ciri) and 'youtube.com' not in url and 'youtu.be' not in url:
-            if "z-library" in url or "romsforever" in url or "__cf_chl_tk=" in url:
-                combo_format.set(FORMAT_VALS[11])
+        if any(c in url for c in _CIRI_FILE_LANGSUNG) and 'youtube.com' not in url and 'youtu.be' not in url:
+            if any(h in url for h in _CIRI_HOST_PAKSA_CF):
+                _set_opt_jika_beda(combo_format, FORMAT_VALS[11])
             else:
-                combo_format.set(FORMAT_VALS[10])
+                _set_opt_jika_beda(combo_format, FORMAT_VALS[10])
         toggle_settings()
     except Exception:
         pass
@@ -4658,8 +5038,9 @@ def restart_task(item_id):
     threading.Thread(target=_worker_restart, daemon=True).start()
 
 
-def mulai_unduh(start_now=True, custom_filename="", override_dir=None, override_fmt_idx=None, override_brw_idx=None, force_no_autofolder=False, skip_save_sesi=False, extra_headers=None):
-    url = bersihkan_url_cloudflare(var_url.get().strip())
+def mulai_unduh(start_now=True, custom_filename="", override_dir=None, override_fmt_idx=None, override_brw_idx=None, force_no_autofolder=False, skip_save_sesi=False, extra_headers=None, override_url=None, override_ref=None):
+    url_src = override_url if override_url is not None else var_url.get()
+    url = bersihkan_url_cloudflare(url_src.strip())
     base_dir = _normalisasi_path_destinasi(override_dir if override_dir else var_lokasi.get())
     if not url or not base_dir:
         return None
@@ -4695,8 +5076,11 @@ def mulai_unduh(start_now=True, custom_filename="", override_dir=None, override_
     except Exception:
         pass
 
-    ref_val = var_referer.get().strip()
-    var_url.set(""); var_referer.set("")
+    ref_val = (override_ref if override_ref is not None else var_referer.get()).strip()
+    if override_url is None:
+        var_url.set("")
+    if override_ref is None:
+        var_referer.set("")
 
     is_auto_folder = False if force_no_autofolder else var_otomasi.get()
     if is_auto_folder:
@@ -5180,31 +5564,45 @@ def _terapkan_status_tombol_update():
 
 
 def _cek_perubahan_kode_async(ulang=False):
-    """Memeriksa perubahan kode sumber WDB di background tanpa membekukan UI"""
+    """Memeriksa perubahan kode sumber WDB di background tanpa menyentuh Tk lintas-thread."""
     if IS_WINDOWS:
         _safe_after(0, _terapkan_status_tombol_update)
         return
 
-    def _worker():
-        if _sedang_cek_kode[0] or _sedang_update_wdb[0]:
-            return
-        _sedang_cek_kode[0] = True
-        try:
-            hasil = cek_perubahan_kode_wdb(var_source_dir.get())
-            berubah = (
-                hasil.get("has_changes") != _status_update_kode.get("has_changes")
-                or hasil.get("changed_files") != _status_update_kode.get("changed_files")
-                or hasil.get("reason") != _status_update_kode.get("reason")
-            )
-            _status_update_kode.update(hasil)
-            if berubah or not ulang:
-                _safe_after(0, _terapkan_status_tombol_update)
-        finally:
-            _sedang_cek_kode[0] = False
+    try:
+        tersembunyi = (app.state() == "withdrawn")
+    except Exception:
+        tersembunyi = False
 
-    threading.Thread(target=_worker, daemon=True).start()
+    if not (ulang and tersembunyi) and not _sedang_cek_kode[0] and not _sedang_update_wdb[0]:
+        src_dir = var_source_dir.get()
+        _sedang_cek_kode[0] = True
+
+        def _worker(_src=src_dir, _ulang=ulang):
+            try:
+                hasil = cek_perubahan_kode_wdb(_src)
+            except Exception:
+                hasil = None
+
+            def _apply():
+                _sedang_cek_kode[0] = False
+                if not isinstance(hasil, dict):
+                    return
+                berubah = (
+                    hasil.get("has_changes") != _status_update_kode.get("has_changes")
+                    or hasil.get("changed_files") != _status_update_kode.get("changed_files")
+                    or hasil.get("reason") != _status_update_kode.get("reason")
+                )
+                _status_update_kode.update(hasil)
+                if berubah or not _ulang:
+                    _terapkan_status_tombol_update()
+
+            _post_ui(_apply)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
     if ulang and _APP_ALIVE[0]:
-        _safe_after(2500, lambda: _cek_perubahan_kode_async(ulang=True))
+        _safe_after(10000, lambda: _cek_perubahan_kode_async(ulang=True))
 
 
 def atur_folder_sumber_wdb():
@@ -5529,7 +5927,7 @@ def perbarui_zebra_dan_status(sync_nemo=True):
         pass
 
 
-def ganti_bahasa(lang):
+def ganti_bahasa(lang, simpan=True):
     global FORMAT_VALS, CODEC_VALS, COOKIES_VALS, CAT_FOLDER_VALS
     try:
         idx_fmt = get_idx(combo_format.get(), FORMAT_VALS)
@@ -5683,7 +6081,8 @@ def ganti_bahasa(lang):
         terapkan_ui_settings()
         seleksi_berubah()
         perbarui_zebra_dan_status()
-        simpan_sesi()
+        if simpan:
+            simpan_sesi()
     except Exception:
         pass
 
@@ -5826,8 +6225,10 @@ def _terapkan_tema_ke_menu(m):
 
 def ubah_tema(*args):
     var_tema.set(SYS_THEME["is_dark"])
+    target_mode = "Dark" if var_tema.get() else "Light"
+    if ctk.get_appearance_mode().lower() != target_mode.lower():
+        ctk.set_appearance_mode(target_mode)
     if var_tema.get():
-        ctk.set_appearance_mode("Dark")
         bg_b = SYS_THEME["bg_base"]
         bg_h = SYS_THEME["bg_header"]
         bg_o = SYS_THEME["bg_odd"]
@@ -5838,7 +6239,6 @@ def ubah_tema(*args):
         tree.tag_configure('oddrow', background=bg_o)
         tree.tag_configure('evenrow', background=bg_b)
     else:
-        ctk.set_appearance_mode("Light")
         style.configure("Treeview", background=SYS_THEME["bg_base"], foreground=SYS_THEME["fg_text"], fieldbackground=SYS_THEME["bg_base"], font=(SYS_FONT, SYS_THEME["font_size"]))
         style.configure("Treeview.Heading", background=_warna_kerangka("toolbar")[0], foreground=SYS_THEME["fg_text"], font=(SYS_FONT, SYS_THEME["font_size"], "bold"))
         style.map("Treeview", background=[("selected", SYS_THEME["accent"])], foreground=[("selected", SYS_THEME["accent_fg"])])
@@ -6146,6 +6546,37 @@ def hapus_terpilih_toolbar():
         hapus_list_item(itm)
 
 
+_status_kanan_job = [None]
+
+
+def _perbarui_status_kanan_cepat():
+    """Update ringan hanya lbl_status_right (kecepatan & jumlah unduhan aktif), tanpa re-tag Treeview."""
+    _status_kanan_job[0] = None
+    try:
+        is_id = (var_bahasa.get() == "Bahasa Indonesia")
+        dl_aktif = len(active_tasks)
+        spd_aktif = ""
+        for iid in active_tasks:
+            if tree.exists(iid):
+                v_spd = tree.item(iid, "values")[3]
+                if v_spd and v_spd != "-":
+                    spd_aktif = v_spd
+                    break
+        if dl_aktif > 0:
+            spd_info = f", {spd_aktif}" if spd_aktif else ""
+            lbl_status_right.configure(
+                text=f"⬇ {dl_aktif} mengunduh{spd_info}" if is_id else f"⬇ {dl_aktif} downloading{spd_info}",
+                text_color=SYS_THEME["accent"]
+            )
+        else:
+            lbl_status_right.configure(
+                text="0 mengunduh (Siaga)" if is_id else "0 downloading (Idle)",
+                text_color=SYS_THEME["fg_muted"]
+            )
+    except Exception:
+        pass
+
+
 def set_tree_col(item_id, col_idx, val):
     try:
         vals = list(tree.item(item_id, "values"))
@@ -6157,7 +6588,10 @@ def set_tree_col(item_id, col_idx, val):
             # Perbarui teks kartu Nemo secara instan & in-place (tanpa kedip!)
             if col_idx in (0, 1, 2, 3, 4) and mode_tampilan_nemo in ("icon", "compact") and not mode_terminal_aktif:
                 update_item_nemo_cepat(item_id)
-            if col_idx in (3, 4):
+            if col_idx == 3:
+                if _status_kanan_job[0] is None and _APP_ALIVE[0]:
+                    _status_kanan_job[0] = app.after(250, _perbarui_status_kanan_cepat)
+            elif col_idx == 4:
                 perbarui_zebra_dan_status(sync_nemo=False)
             if col_idx in (0, 4, 5, 6, 7):
                 simpan_riwayat()
@@ -9053,10 +9487,7 @@ def _auto_cek_update_appimage_startup():
                         pass
             except Exception:
                 pass
-        try:
-            app.after(0, _ui)
-        except Exception:
-            pass
+        _post_ui(_ui)
     threading.Thread(target=_worker, daemon=True).start()
 
 
@@ -9091,10 +9522,7 @@ def aksi_cek_update_appimage_manual():
                     )
             except Exception:
                 pass
-        try:
-            app.after(0, _ui)
-        except Exception:
-            pass
+        _post_ui(_ui)
     threading.Thread(target=_worker, daemon=True).start()
 
 
@@ -9155,26 +9583,28 @@ def _tampilkan_dialog_update_appimage(info):
         ev = _cancel[0]
 
         def _worker():
+            last_prog_t = [0.0]
+
             def prog(done, total):
-                try:
-                    if total and total > 0:
-                        progress.set(min(1.0, done / total))
-                except Exception:
-                    pass
+                if not total or total <= 0:
+                    return
+                now_t = time.monotonic()
+                if (now_t - last_prog_t[0]) < 0.1 and done < total:
+                    return
+                last_prog_t[0] = now_t
+                ratio = min(1.0, done / total)
+                _post_ui(lambda r=ratio: progress.set(r) if top.winfo_exists() else None)
+
             res = unduh_dan_pasang_appimage(info, progress_fn=prog, log_fn=lambda m: None, cancel_event=ev)
+
             def _ui():
+                _downloading[0] = False
                 try:
                     if not _APP_ALIVE[0]:
                         return
                     st = res.get("status")
                     if st == "installed":
                         _set_status("Selesai. Merestart..." if is_id else "Done. Restarting...")
-                        # restart
-                        try:
-                            # lepas socket 6868: panggil saat_ditutup logic minimal
-                            pass
-                        except Exception:
-                            pass
                         relaunch = res.get("relaunch_path")
                         env = siapkan_env_relaunch_appimage()
                         try:
@@ -9182,28 +9612,17 @@ def _tampilkan_dialog_update_appimage(info):
                         except Exception as e:
                             messagebox.showerror("Update AppImage", str(e))
                             return
-                        try:
-                            saat_ditutup()
-                        except Exception:
-                            pass
-                        try:
-                            app.destroy()
-                        except Exception:
-                            pass
-                        sys.exit(0)
+                        saat_ditutup()
                     elif st == "downloaded_only":
                         _set_status("Tersimpan di Downloads." if is_id else "Saved to Downloads.")
                         messagebox.showinfo("Update AppImage", res.get("message", ""))
-                    else:
+                    elif st != "cancelled":
                         _set_status(res.get("error", "Gagal."))
                         messagebox.showerror("Update AppImage", res.get("error", "Gagal."))
                 except Exception:
                     pass
-                _downloading[0] = False
-            try:
-                app.after(0, _ui)
-            except Exception:
-                pass
+
+            _post_ui(_ui)
         threading.Thread(target=_worker, daemon=True).start()
 
     def on_update_restart():
@@ -9365,7 +9784,7 @@ def _baca_signature_warna_tema():
     return tuple(_baca_signature_tema_cepat()) + (_baca_mode_warna_sistem(),)
 
 
-_sig_tema_terakhir = [_baca_signature_warna_tema()]
+_sig_tema_terakhir = [_cached_theme_sig[0]]
 _sedang_reload_tema = [False]
 _tema_perlu_refresh = [False]
 _pantau_tema_siap = [False]
@@ -9432,7 +9851,12 @@ def _segarkan_seluruh_tema_dan_ikon_ui():
         slot["dark"] = None
 
     ubah_tema()
-    _terapkan_tema_confirm_popup()
+    # Perbarui tema seluruh dialog Download Confirmation di pool & yang sedang aktif.
+    for _inst in list(getattr(_confirm_dialog_pool, "_pool", [])):
+        if isinstance(_inst, dict):
+            _terapkan_tema_confirm_popup(_inst.get("popup"), _inst.get("vars"))
+    for _ent in list(_dialog_konfirmasi_registry.daftar_aktif()):
+        _terapkan_tema_confirm_popup(_ent.get("popup"), _ent.get("vars"))
     _terapkan_tema_properties_popup()
     _terapkan_tema_toast_notif()
     _terapkan_tema_input_dialog()
@@ -9652,35 +10076,18 @@ def _panaskan_ikon_file_nemo():
 
 
 def _panaskan_semua_jendela_di_ram():
-    """
-    Merender seluruh jendela sekunder (Confirmation, Progress, Properties, Toast, Input, & Confirm)
-    satu per satu secara berurutan di latar belakang agar jendela utama tidak freeze
-    dan seluruh jendela langsung muncul instan sejak pemakaian pertama!
-    """
-    langkah = [
-        _panaskan_ikon_file_nemo,
+    """Merender 2 jendela utama (Confirmation & Progress) di RAM dulu, lalu jendela sekunder saat idle."""
+    _jalankan_warmup_bertahap([
         init_preloaded_popup,
-        lambda: preloaded_progress_pool.append(_buat_progress_window_ram()) if len(preloaded_progress_pool) < 1 else None,
-        init_preloaded_properties,
+        init_preloaded_progress_pool,
         init_preloaded_toast_notif,
         init_preloaded_input_dialog,
         init_preloaded_confirm_dialog,
-        lambda: preloaded_progress_pool.append(_buat_progress_window_ram()) if len(preloaded_progress_pool) < 2 else None,
-    ]
-
-    def _jalan_langkah(idx=0):
-        if idx >= len(langkah):
-            return
-        try:
-            langkah[idx]()
-        except Exception:
-            pass
-        app.after(55, lambda: _jalan_langkah(idx + 1))
-
-    _jalan_langkah(0)
+        init_preloaded_properties,
+    ], jeda_ms=220, wajib_awal=2)
 
 
-_layout_tier_terakhir = [None]
+_layout_tier_terakhir = ["wide"]
 _resize_debounce_job = [None]
 
 
@@ -9764,23 +10171,39 @@ def _on_app_configure(event):
 
 app.bind("<Configure>", _on_app_configure, add="+")
 
-rapikan_urutan_riwayat_awal()
-def _segarkan_awal_tema():
-    _segarkan_seluruh_tema_dan_ikon_ui()
-    _pantau_tema_siap[0] = True
+sorot_tombol_kategori("All")
+perbarui_zebra_dan_status()
+_panaskan_ikon_file_nemo()
+_pantau_tema_siap[0] = True
 
-app.after(40, _segarkan_awal_tema)
-app.after(90, _terapkan_layout_responsif)
-app.after(110, _panaskan_semua_jendela_di_ram)
+if "--tray" not in sys.argv:
+    app.update_idletasks()
+    if not IS_WAYLAND and not IS_WINDOWS:
+        try:
+            app.attributes("-alpha", 0.0)
+        except Exception:
+            pass
+        app.deiconify()
+        app.update()
+        try:
+            app.attributes("-alpha", 1.0)
+        except Exception:
+            pass
+    else:
+        app.deiconify()
+
+app.after(50, _seimbangkan_kolom_tree)
+app.after(220, _panaskan_semua_jendela_di_ram)
+if not IS_WINDOWS:
+    app.after(900, lambda: threading.Thread(target=_periksa_tema_sekarang, daemon=True).start())
 if not IS_APPIMAGE and not IS_WINDOWS:
-    app.after(250, lambda: _cek_perubahan_kode_async(ulang=True))
+    app.after(1500, lambda: _cek_perubahan_kode_async(ulang=True))
 else:
     if IS_APPIMAGE:
         try:
             btn_tb_update.configure(state="normal")
         except Exception:
             pass
-        # auto-check update ~3 detik setelah window siap
         if var_auto_check_app_update.get():
             app.after(3000, _auto_cek_update_appimage_startup)
     else:
@@ -9791,6 +10214,6 @@ else:
         except Exception:
             pass
 _mulai_pemantau_tema_instan()
-app.after(120, _pantau_tema_sistem_berkala)
+app.after(200, _pantau_tema_sistem_berkala)
 
 app.mainloop()

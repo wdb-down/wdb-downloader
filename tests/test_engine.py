@@ -11,6 +11,7 @@ if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
 
 import wdb_engine as eng
+import wdb_server as srv
 
 
 class TestSanitasiDanUrl(unittest.TestCase):
@@ -575,3 +576,169 @@ class TestAppImageUpdater(unittest.TestCase):
             env = eng.siapkan_env_relaunch_appimage()
         for k in ("APPDIR", "LD_LIBRARY_PATH", "PYTHONHOME", "PYTHONPATH"):
             self.assertNotIn(k, env)
+
+
+class TestServerHints(unittest.TestCase):
+    def test_prioritas_browser_hint_brave(self):
+        data = {
+            "url": "https://example.com/file.zip",
+            "browser_hint": "brave",
+            "has_cf_cookie": True,
+            "has_session_cookie": True,
+            "cookies": "secret=raw",
+            "cookie": "raw2",
+            "hints": {"browser_hint": "brave"},
+        }
+        hints = srv.ekstrak_hints_ekstensi(data, ua_hdr="Mozilla/5.0 Chrome", origin_hdr="chrome-extension://x")
+        self.assertEqual(hints["browser_hint"], "brave")
+        self.assertTrue(hints["has_cf_cookie"])
+        self.assertTrue(hints["has_session_cookie"])
+        # field cookie mentah dibuang
+        self.assertNotIn("cookies", hints)
+        self.assertNotIn("cookie", hints)
+        self.assertNotIn("cookies", data)
+        self.assertNotIn("cookie", data)
+
+    def test_teruskan_ke_deteksi(self):
+        data = {"browser_hint": "brave", "has_cf_cookie": True, "has_session_cookie": True}
+        hints = srv.ekstrak_hints_ekstensi(data)
+        r = eng.deteksi_kebutuhan_cookies("https://example.com/file.zip", hints=hints)
+        self.assertTrue(r["butuh_cookies"])
+
+    def test_fallback_ua_jika_tidak_eksplisit(self):
+        data = {}
+        hints = srv.ekstrak_hints_ekstensi(data, ua_hdr="Mozilla/5.0 Firefox/120", origin_hdr="")
+        self.assertEqual(hints["browser_hint"], "firefox")
+        self.assertFalse(hints["has_cf_cookie"])
+        self.assertFalse(hints["has_session_cookie"])
+
+
+class TestMultiDialogKonfirmasi(unittest.TestCase):
+    def test_dua_url_berbeda_menghasilkan_dua_dialog_cascade(self):
+        reg = eng.RegistryDialogKonfirmasiDownload()
+        d1, created1 = reg.buka_atau_fokus("https://site-a.example/video")
+        d2, created2 = reg.buka_atau_fokus("https://site-b.example/file.zip")
+        self.assertTrue(created1)
+        self.assertTrue(created2)
+        self.assertIsNot(d1, d2)
+        self.assertNotEqual(d1["posisi"], d2["posisi"])
+        self.assertEqual(len(reg.daftar_aktif()), 2)
+
+    def test_url_sama_mengembalikan_dialog_yang_sama(self):
+        reg = eng.RegistryDialogKonfirmasiDownload()
+        d1, _ = reg.buka_atau_fokus("https://site-a.example/video")
+        d2, created = reg.buka_atau_fokus("https://site-a.example/video")
+        self.assertFalse(created)
+        self.assertIs(d2, d1)
+
+    def test_tutup_pertama_hanya_hapus_pertama(self):
+        reg = eng.RegistryDialogKonfirmasiDownload()
+        d1, _ = reg.buka_atau_fokus("https://site-a.example/video")
+        d2, _ = reg.buka_atau_fokus("https://site-b.example/file.zip")
+        reg.tutup(entry=d1)
+        aktif = reg.daftar_aktif()
+        self.assertNotIn(d1, aktif)
+        self.assertIn(d2, aktif)
+        self.assertEqual(len(aktif), 1)
+
+    def test_state_isolasi_antar_dialog(self):
+        reg = eng.RegistryDialogKonfirmasiDownload()
+        d1, _ = reg.buka_atau_fokus("https://site-a.example/video", state={"user_overridden": False})
+        d2, _ = reg.buka_atau_fokus("https://site-b.example/file.zip", state={"user_overridden": False})
+        d2["state"]["user_overridden"] = True
+        self.assertFalse(d1["state"].get("user_overridden"))
+        self.assertTrue(d2["state"].get("user_overridden"))
+
+
+class TestBrowserTerpasangCache(unittest.TestCase):
+    def setUp(self):
+        eng._reset_browser_terpasang_cache()
+
+    def tearDown(self):
+        eng._reset_browser_terpasang_cache()
+
+    def test_cache_tidak_mengulang_scan_dalam_ttl(self):
+        with mock.patch("wdb_engine.shutil.which", return_value=None) as mocked:
+            self.assertFalse(eng._browser_terpasang("chrome"))
+            panggilan_pertama = mocked.call_count
+            self.assertFalse(eng._browser_terpasang("chrome"))
+            self.assertEqual(mocked.call_count, panggilan_pertama)
+
+    def test_reset_cache_memaksa_scan_ulang(self):
+        with mock.patch("wdb_engine.shutil.which", return_value=None) as mocked:
+            eng._browser_terpasang("chrome")
+            sebelum_reset = mocked.call_count
+            eng._reset_browser_terpasang_cache()
+            eng._browser_terpasang("chrome")
+            self.assertGreater(mocked.call_count, sebelum_reset)
+
+
+class TestRegistryStandbyMultiDialog(unittest.TestCase):
+    def test_url_sama_fokus_tanpa_membuat_dialog_baru(self):
+        reg = eng.RegistryDialogKonfirmasiDownload()
+        d1, _ = reg.buka_atau_fokus("https://site-a.example/video")
+        d2, created = reg.buka_atau_fokus("https://site-a.example/video")
+        self.assertFalse(created)
+        self.assertIs(d1, d2)
+        self.assertEqual(reg.jumlah_aktif(), 1)
+
+    def test_dua_dialog_independen_tetap_terisolasi(self):
+        reg = eng.RegistryDialogKonfirmasiDownload()
+        d1, _ = reg.buka_atau_fokus("https://a.example/x", state={"user_overridden": False})
+        d2, _ = reg.buka_atau_fokus("https://b.example/y", state={"user_overridden": False})
+        d1["state"]["user_overridden"] = True
+        self.assertTrue(d1["state"].get("user_overridden"))
+        self.assertFalse(d2["state"].get("user_overridden"))
+
+
+class TestPoolRecycleDialog(unittest.TestCase):
+    def test_ambil_tiga_instance_unik(self):
+        pool = eng.PoolRecycleDialog(
+            factory=lambda: {"state": {}, "user_overridden": False, "url": ""},
+            max_size=4,
+        )
+        a = pool.acquire()
+        b = pool.acquire()
+        c = pool.acquire()
+        self.assertIsNot(a, b)
+        self.assertIsNot(a, c)
+        self.assertIsNot(b, c)
+
+    def test_kembalikan_reset_dan_reuse(self):
+        pool = eng.PoolRecycleDialog(
+            factory=lambda: {"state": {}, "user_overridden": False, "url": ""},
+            max_size=4,
+        )
+        inst = pool.acquire()
+        inst["user_overridden"] = True
+        inst["url"] = "https://example.com/x"
+        inst["state"]["user_overridden"] = True
+        pool.release(inst)
+        self.assertFalse(inst["user_overridden"])
+        self.assertEqual(inst["url"], "")
+        self.assertFalse(inst["state"].get("user_overridden", False))
+        nxt = pool.acquire()
+        self.assertIs(nxt, inst)
+
+    def test_batas_kapasitas_pool(self):
+        class Fake:
+            def __init__(self):
+                self.destroyed = False
+            def destroy(self):
+                self.destroyed = True
+
+        pool = eng.PoolRecycleDialog(factory=Fake, max_size=2)
+        insts = [pool.acquire() for _ in range(5)]
+        for inst in insts:
+            pool.release(inst)
+        self.assertEqual(len(pool), 2)
+        destroyed = [i for i in insts if i.destroyed]
+        self.assertEqual(len(destroyed), 3)
+
+    def test_destroy_all_mengosongkan_pool(self):
+        pool = eng.PoolRecycleDialog(factory=lambda: {"x": 1}, max_size=2)
+        inst = pool.acquire()
+        pool.release(inst)
+        self.assertEqual(len(pool), 1)
+        pool.destroy_all()
+        self.assertEqual(len(pool), 0)

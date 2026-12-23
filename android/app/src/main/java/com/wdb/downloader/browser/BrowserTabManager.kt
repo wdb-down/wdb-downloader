@@ -44,10 +44,13 @@ class BrowserTabState(
     var savedBundle: Bundle? = null,
     var thumbnail: Bitmap? = null,
     var webView: WebView? = null,
-    val capturedMedia: LinkedHashMap<String, CapturedMediaItem> = linkedMapOf(),
+    val youtubeMedia: YouTubeCapturedMediaManager = YouTubeCapturedMediaManager(),
     val detectedEpisodes: MutableList<DetectedEpisodeItem> = mutableListOf(),
     var seriesTitle: String = ""
 ) {
+    val capturedMedia: LinkedHashMap<String, CapturedMediaItem>
+        get() = youtubeMedia.capturedMedia
+
     companion object {
         const val DEFAULT_HOME_URL = "https://duckduckgo.com/"
     }
