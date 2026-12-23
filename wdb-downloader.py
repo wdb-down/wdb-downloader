@@ -20,7 +20,8 @@ from wdb_engine import (
     rakit_perintah_unduh, bunuh_proses_unduhan, jalankan_tugas_unduhan,
     hapus_file_dan_part_di_disk, ringkas_pesan_error, sanitasi_nama_file,
     deteksi_folder_sumber_wdb, jalankan_build_install_restart, jalankan_update_ytdlp,
-    cek_perubahan_kode_wdb
+    cek_perubahan_kode_wdb, APP_VERSION, cek_update_appimage, unduh_dan_pasang_appimage,
+    siapkan_env_relaunch_appimage, parse_versi
 )
 from wdb_server import (
     cek_instansi_tunggal, muat_config, simpan_config, muat_history,
@@ -1046,6 +1047,7 @@ var_notif_done = ctk.BooleanVar(value=True)
 var_notif_pos = ctk.StringVar(value="bottom_right")  # top_left, top_right, bottom_left, bottom_right
 var_autostart = ctk.BooleanVar(value=_autostart_aktif())
 var_source_dir = ctk.StringVar(value=deteksi_folder_sumber_wdb())
+var_auto_check_app_update = ctk.BooleanVar(value=True)
 # ── Flag & helper thread-safe untuk mencegah akses ke app setelah destroy ──
 _APP_ALIVE = [True]
 _shutting_down = [False]
@@ -1119,6 +1121,7 @@ def simpan_sesi():
             "source_dir": var_source_dir.get().strip(),
             "auto_kategori": var_auto_kategori.get(),
             "allow_insecure_tls": var_insecure_tls.get(),
+            "auto_check_app_update": var_auto_check_app_update.get(),
             "frequent_dirs": _ekspor_frequent_dirs()
         }
         simpan_config(data)
@@ -1216,6 +1219,7 @@ def muat_sesi():
             var_otomasi.set(_safe_bool("otomasi", True))
             var_auto_kategori.set(_safe_bool("auto_kategori", True))
             var_insecure_tls.set(_safe_bool("allow_insecure_tls", False))
+            var_auto_check_app_update.set(_safe_bool("auto_check_app_update", True))
             var_show_settings.set(_safe_bool("show_settings", False))
             var_enable_tray.set(_safe_bool("enable_tray", True))
             var_notif_done.set(_safe_bool("notif_done", True))
@@ -5275,6 +5279,9 @@ def _restart_aplikasi_dengan_perintah(launch_cmd):
 def aksi_update_dan_restart_wdb():
     """1-Klik Build ulang dari kode sumber, install ke sistem, dan restart WDB otomatis (HANYA jika ada perubahan kode)"""
     is_id = (var_bahasa.get() == "Bahasa Indonesia")
+    if IS_APPIMAGE:
+        aksi_cek_update_appimage_manual()
+        return
     if IS_WINDOWS:
         messagebox.showinfo(
             "Build Windows",
@@ -9038,6 +9045,9 @@ menu_tasks.add_command(label="🔄 Build, Install & Restart WDB", command=aksi_u
 menu_tasks.add_command(label="📂 Set Source Code Folder...", command=atur_folder_sumber_wdb)
 menu_tasks.add_command(label="⬆️ Update yt-dlp Engine", command=aksi_update_ytdlp)
 menu_tasks.add_separator()
+menu_tasks.add_checkbutton(label="Auto-Check AppImage Updates" if False else ("Cek Update AppImage Otomatis" if False else "Auto-Check AppImage Updates / Cek Update AppImage Otomatis"), variable=var_auto_check_app_update, command=simpan_sesi)
+menu_tasks.add_command(label="Check for AppImage Update... / Cek Update AppImage...", command=aksi_cek_update_appimage_manual)
+menu_tasks.add_separator()
 menu_tasks.add_command(label="Exit", command=saat_ditutup)
 menubar.add_cascade(label="Tasks", menu=menu_tasks)
 
@@ -9559,18 +9569,225 @@ def _segarkan_awal_tema():
     _segarkan_seluruh_tema_dan_ikon_ui()
     _pantau_tema_siap[0] = True
 
+def _auto_cek_update_appimage_startup():
+    def _worker():
+        try:
+            info = cek_update_appimage()
+        except Exception:
+            info = {"status": "error"}
+        def _ui():
+            try:
+                if not _APP_ALIVE[0]:
+                    return
+                if info.get("status") == "update_available":
+                    _tampilkan_dialog_update_appimage(info)
+                else:
+                    try:
+                        wdb_log.info("AppImage update check: %s", info.get("status"))
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+        try:
+            app.after(0, _ui)
+        except Exception:
+            pass
+    threading.Thread(target=_worker, daemon=True).start()
+
+
+def aksi_cek_update_appimage_manual():
+    is_id = (var_bahasa.get() == "Bahasa Indonesia")
+    def _worker():
+        try:
+            info = cek_update_appimage()
+        except Exception as e:
+            info = {"status": "error", "error": str(e)}
+        def _ui():
+            try:
+                if not _APP_ALIVE[0]:
+                    return
+                st = info.get("status")
+                if st == "update_available":
+                    _tampilkan_dialog_update_appimage(info)
+                elif st == "up_to_date":
+                    messagebox.showinfo(
+                        "Update AppImage",
+                        ("AppImage sudah versi terbaru." if is_id else "AppImage is already up to date.")
+                    )
+                elif st == "rate_limited":
+                    messagebox.showwarning(
+                        "Update AppImage",
+                        ("Terkena rate limit GitHub. Coba lagi nanti." if is_id else "GitHub rate limit hit. Try again later.")
+                    )
+                else:
+                    messagebox.showerror(
+                        "Update AppImage",
+                        ("Gagal mengecek update: {}".format(info.get("error", "")) if is_id else "Failed to check update: {}".format(info.get("error", "")))
+                    )
+            except Exception:
+                pass
+        try:
+            app.after(0, _ui)
+        except Exception:
+            pass
+    threading.Thread(target=_worker, daemon=True).start()
+
+
+def _tampilkan_dialog_update_appimage(info):
+    is_id = (var_bahasa.get() == "Bahasa Indonesia")
+    top = ctk.CTkToplevel(app)
+    top.title("Update AppImage" if not is_id else "Pembaruan AppImage")
+    top.geometry("520x420")
+    top.transient(app)
+    try:
+        top.grab_set()
+    except Exception:
+        pass
+
+    frm = ctk.CTkFrame(top)
+    frm.pack(fill="both", expand=True, padx=12, pady=12)
+
+    versi_now = info.get("current_version", APP_VERSION)
+    versi_new = info.get("latest_version", "")
+    ctk.CTkLabel(frm, text=("Versi sekarang: {}  ->  Terbaru: {}".format(versi_now, versi_new) if is_id else "Current: {}  ->  Latest: {}".format(versi_now, versi_new)), font=ctk.CTkFont(size=13, weight="bold")).pack(anchor="w", pady=4)
+    ukuran = info.get("asset_size", 0)
+    try:
+        ukuran_txt = "{:.1f} MB".format(ukuran / (1024*1024)) if ukuran else "-"
+    except Exception:
+        ukuran_txt = "-"
+    ctk.CTkLabel(frm, text=("Ukuran file: {}".format(ukuran_txt) if is_id else "File size: {}".format(ukuran_txt))).pack(anchor="w", pady=2)
+
+    txt = ctk.CTkTextbox(frm, height=160)
+    txt.pack(fill="both", expand=True, pady=8)
+    txt.insert("1.0", str(info.get("notes", "") or ""))
+    txt.configure(state="disabled")
+
+    progress = ctk.CTkProgressBar(frm)
+    progress.pack(fill="x", pady=4)
+    progress.set(0)
+    status_lbl = ctk.CTkLabel(frm, text="")
+    status_lbl.pack(anchor="w", pady=2)
+
+    btn_frame = ctk.CTkFrame(frm, fg_color="transparent")
+    btn_frame.pack(fill="x", pady=8)
+
+    _downloading = [False]
+    _cancel = [threading.Event()]
+
+    def _set_status(t):
+        try:
+            status_lbl.configure(text=t)
+        except Exception:
+            pass
+
+    def do_download(install_and_restart):
+        if _downloading[0]:
+            if not messagebox.askyesno("Update AppImage", "Ada unduhan aktif. Lanjutkan?" if is_id else "Download in progress. Continue?"):
+                return
+            _cancel[0].set()
+        _downloading[0] = True
+        _cancel[0] = threading.Event()
+        ev = _cancel[0]
+
+        def _worker():
+            def prog(done, total):
+                try:
+                    if total and total > 0:
+                        progress.set(min(1.0, done / total))
+                except Exception:
+                    pass
+            res = unduh_dan_pasang_appimage(info, progress_fn=prog, log_fn=lambda m: None, cancel_event=ev)
+            def _ui():
+                try:
+                    if not _APP_ALIVE[0]:
+                        return
+                    st = res.get("status")
+                    if st == "installed":
+                        _set_status("Selesai. Merestart..." if is_id else "Done. Restarting...")
+                        # restart
+                        try:
+                            # lepas socket 6868: panggil saat_ditutup logic minimal
+                            pass
+                        except Exception:
+                            pass
+                        relaunch = res.get("relaunch_path")
+                        env = siapkan_env_relaunch_appimage()
+                        try:
+                            subprocess.Popen([relaunch], env=env, start_new_session=True, close_fds=True)
+                        except Exception as e:
+                            messagebox.showerror("Update AppImage", str(e))
+                            return
+                        try:
+                            saat_ditutup()
+                        except Exception:
+                            pass
+                        try:
+                            app.destroy()
+                        except Exception:
+                            pass
+                        sys.exit(0)
+                    elif st == "downloaded_only":
+                        _set_status("Tersimpan di Downloads." if is_id else "Saved to Downloads.")
+                        messagebox.showinfo("Update AppImage", res.get("message", ""))
+                    else:
+                        _set_status(res.get("error", "Gagal."))
+                        messagebox.showerror("Update AppImage", res.get("error", "Gagal."))
+                except Exception:
+                    pass
+                _downloading[0] = False
+            try:
+                app.after(0, _ui)
+            except Exception:
+                pass
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def on_update_restart():
+        do_download(True)
+    def on_download_only():
+        do_download(False)
+    def on_open_release():
+        try:
+            _buka_dengan_os(info.get("release_url", ""))
+        except Exception:
+            pass
+    def on_later():
+        try:
+            top.destroy()
+        except Exception:
+            pass
+    def on_cancel():
+        try:
+            _cancel[0].set()
+        except Exception:
+            pass
+
+    ctk.CTkButton(btn_frame, text=("Update & Restart" if not is_id else "Perbarui & Restart"), command=on_update_restart).pack(side="left", padx=4)
+    ctk.CTkButton(btn_frame, text=("Download to Downloads" if not is_id else "Unduh ke Downloads"), command=on_download_only).pack(side="left", padx=4)
+    ctk.CTkButton(btn_frame, text=("Open Release Page" if not is_id else "Buka Halaman Rilis"), command=on_open_release).pack(side="left", padx=4)
+    ctk.CTkButton(btn_frame, text=("Later" if not is_id else "Nanti"), command=on_later).pack(side="left", padx=4)
+    ctk.CTkButton(btn_frame, text=("Cancel" if not is_id else "Batal"), command=on_cancel).pack(side="left", padx=4)
+
 app.after(40, _segarkan_awal_tema)
 app.after(90, _terapkan_layout_responsif)
 app.after(110, _panaskan_semua_jendela_di_ram)
 if not IS_APPIMAGE and not IS_WINDOWS:
     app.after(250, lambda: _cek_perubahan_kode_async(ulang=True))
 else:
-    try:
-        btn_tb_update.pack_forget()
-        menu_tasks.entryconfig(5, state="disabled")
-        menu_tasks.entryconfig(6, state="disabled")
-    except Exception:
-        pass
+    if IS_APPIMAGE:
+        try:
+            btn_tb_update.configure(state="normal")
+        except Exception:
+            pass
+        # auto-check update ~3 detik setelah window siap
+        if var_auto_check_app_update.get():
+            app.after(3000, _auto_cek_update_appimage_startup)
+    else:
+        try:
+            btn_tb_update.pack_forget()
+            menu_tasks.entryconfig(5, state="disabled")
+            menu_tasks.entryconfig(6, state="disabled")
+        except Exception:
+            pass
 _mulai_pemantau_tema_instan()
 app.after(120, _pantau_tema_sistem_berkala)
 

@@ -18,6 +18,7 @@ from logging.handlers import RotatingFileHandler
 
 IS_WINDOWS = os.name == "nt"
 IS_APPIMAGE = bool(os.environ.get("APPIMAGE"))
+APP_VERSION = "1.0.3"
 
 def _folder_data_wdb():
     if IS_WINDOWS:
@@ -2866,3 +2867,472 @@ def _sisipkan_cookies_ke_cmd(cmd, source):
         return None
     except Exception:
         return None
+
+
+# =============================================================================
+# MODUL PEMBARUAN OTOMATIS APPIMAGE (GitHub Releases)
+# =============================================================================
+
+
+def parse_versi(tag):
+    """Mengubah tag versi (mis. 'v1.0.2' atau '1.10.0') menjadi tuple angka yang aman untuk dibandingkan."""
+    teks = str(tag or "").strip()
+    if teks.lower().startswith("v"):
+        teks = teks[1:]
+    teks = teks.split("-")[0].split("+")[0].strip()
+    bagian = []
+    for part in teks.split("."):
+        digits = "".join(ch for ch in part if ch.isdigit())
+        bagian.append(int(digits) if digits else 0)
+    while len(bagian) < 3:
+        bagian.append(0)
+    return tuple(bagian)
+
+
+def is_versi_lebih_baru(versi_remote, versi_lokal):
+    """Mengembalikan True jika versi_remote lebih baru daripada versi_lokal."""
+    try:
+        return parse_versi(versi_remote) > parse_versi(versi_lokal)
+    except Exception:
+        return False
+
+
+def parse_sha256sums(teks, nama_file):
+    """Mengekstrak hash SHA-256 (64 hex) untuk nama_file dari isi SHA256SUMS.txt."""
+    target_bn = os.path.basename(str(nama_file or "")).strip()
+    if not teks or not target_bn:
+        return ""
+    for line in str(teks).splitlines():
+        parts = line.strip().split()
+        if len(parts) >= 2:
+            digest = parts[0].strip().lower()
+            fname = parts[-1].lstrip("*").strip()
+            if fname == target_bn and re.fullmatch(r"[0-9a-f]{64}", digest):
+                return digest
+    return ""
+
+
+def verifikasi_sha256_file(path_file, expected_hex):
+    """Memverifikasi SHA-256 file secara bertahap (chunk). Case-insensitive."""
+    try:
+        expected = str(expected_hex or "").strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{64}", expected):
+            return False
+        if not path_file or not os.path.isfile(path_file):
+            return False
+        h = hashlib.sha256()
+        with open(path_file, "rb") as f:
+            while True:
+                chunk = f.read(65536)
+                if not chunk:
+                    break
+                h.update(chunk)
+        return h.hexdigest().lower() == expected
+    except Exception:
+        return False
+
+
+def _http_request(url, timeout=8.0, headers=None):
+    hdrs = {"User-Agent": "WDB-Downloader"}
+    if headers:
+        hdrs.update(headers)
+    req = urllib.request.Request(url, headers=hdrs)
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
+def cek_update_appimage(versi_lokal=APP_VERSION, repo="wdb-down/wdb-downloader", timeout=8.0):
+    """Mengecek rilis terbaru GitHub yang memiliki aset .AppImage sesuai arsitektur mesin."""
+    hasil = {
+        "status": "error",
+        "current_version": str(versi_lokal),
+        "latest_version": "",
+        "tag_name": "",
+        "asset_name": "",
+        "download_url": "",
+        "asset_size": 0,
+        "sha256_url": "",
+        "release_url": "",
+        "notes": "",
+        "error": "",
+    }
+    try:
+        machine = ""
+        try:
+            machine = os.uname().machine
+        except Exception:
+            machine = os.environ.get("WDB_ARCH", "")
+        api_url = "https://api.github.com/repos/{}/releases?per_page=10".format(repo)
+        try:
+            with _http_request(api_url, timeout=timeout, headers={
+                "Accept": "application/vnd.github+json",
+            }) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        except urllib.error.HTTPError as e:
+            if getattr(e, "code", None) in (403, 429):
+                try:
+                    with _http_request("https://github.com/{}/releases/latest".format(repo), timeout=timeout) as r:
+                        final_url = r.geturl()
+                    m = re.search(r"/releases/tag/([^/?#]+)", final_url or "")
+                    if m:
+                        hasil["status"] = "rate_limited"
+                        hasil["error"] = "GitHub API rate limited (HTTP {})".format(e.code)
+                        return hasil
+                except Exception:
+                    pass
+                hasil["status"] = "rate_limited"
+                hasil["error"] = "GitHub API rate limited (HTTP {})".format(e.code)
+                return hasil
+            raise
+
+        if isinstance(data, dict):
+            data = [data]
+        if not isinstance(data, list):
+            data = []
+
+        for rel in data:
+            if not isinstance(rel, dict):
+                continue
+            if rel.get("draft") is True or rel.get("prerelease") is True:
+                continue
+            assets = rel.get("assets") or []
+            app_asset = None
+            sha_asset = None
+            for a in assets:
+                if not isinstance(a, dict):
+                    continue
+                name = str(a.get("name") or "")
+                if (name.endswith(".AppImage")
+                        and (not machine or machine in name)):
+                    if app_asset is None:
+                        app_asset = a
+                low_name = name.lower()
+                if (low_name in ("sha256sums.txt", "sha256sums")
+                        or low_name.startswith("sha256sums")):
+                    if sha_asset is None:
+                        sha_asset = a
+            if not app_asset:
+                continue
+
+            tag = str(rel.get("tag_name") or "")
+            hasil["tag_name"] = tag
+            hasil["latest_version"] = tag[1:] if tag.lower().startswith("v") else tag
+            hasil["asset_name"] = str(app_asset.get("name") or "")
+            hasil["download_url"] = str(app_asset.get("browser_download_url") or "")
+            try:
+                hasil["asset_size"] = int(app_asset.get("size") or 0)
+            except Exception:
+                hasil["asset_size"] = 0
+            if sha_asset:
+                hasil["sha256_url"] = str(sha_asset.get("browser_download_url") or "")
+            hasil["release_url"] = str(rel.get("html_url") or "")
+            hasil["notes"] = str(rel.get("body") or "")
+            if is_versi_lebih_baru(tag, versi_lokal):
+                hasil["status"] = "update_available"
+            else:
+                hasil["status"] = "up_to_date"
+            return hasil
+
+        hasil["status"] = "up_to_date"
+        hasil["error"] = "No AppImage asset found for this architecture"
+        return hasil
+    except Exception as e:
+        hasil["status"] = "error"
+        hasil["error"] = str(e)
+        return hasil
+
+
+class _BatalUnduhAppImage(Exception):
+    pass
+
+
+def unduh_dan_pasang_appimage(info_update, progress_fn=None, log_fn=None, cancel_event=None):
+    """Mengunduh AppImage terbaru dan memasangnya (atomik jika memungkinkan)."""
+    info = info_update or {}
+    asset_name = str(info.get("asset_name") or "").strip()
+    download_url = str(info.get("download_url") or "").strip()
+    sha256_url = str(info.get("sha256_url") or "").strip()
+    asset_size = 0
+    try:
+        asset_size = int(info.get("asset_size") or 0)
+    except Exception:
+        asset_size = 0
+
+    target_appimage = os.environ.get("APPIMAGE") or ""
+    parent_dir = os.path.dirname(target_appimage) if target_appimage else ""
+    writable = bool(target_appimage) and os.path.isfile(target_appimage) and bool(parent_dir) and os.access(parent_dir, os.W_OK)
+
+    def _log(msg):
+        if callable(log_fn):
+            try:
+                log_fn(msg)
+            except Exception:
+                pass
+
+    def _progress(done, total):
+        if callable(progress_fn):
+            try:
+                progress_fn(done, total)
+            except Exception:
+                pass
+
+    def _download_to(path, url):
+        req = urllib.request.Request(url, headers={"User-Agent": "WDB-Downloader"})
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            total = 0
+            try:
+                total = int(resp.headers.get("Content-Length") or 0)
+            except Exception:
+                total = 0
+            if total <= 0:
+                total = asset_size
+            downloaded = 0
+            with open(path, "wb") as out:
+                while True:
+                    if cancel_event is not None and getattr(cancel_event, "is_set", lambda: False)():
+                        raise _BatalUnduhAppImage()
+                    chunk = resp.read(65536)
+                    if not chunk:
+                        break
+                    out.write(chunk)
+                    downloaded += len(chunk)
+                    _progress(downloaded, total)
+        return downloaded
+
+    if writable:
+        tmp_path = os.path.join(parent_dir, ".WDB-Downloader.update.part")
+        try:
+            if os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except Exception:
+                    pass
+            _log("Mengunduh AppImage terbaru...\n")
+            _download_to(tmp_path, download_url)
+
+            if cancel_event is not None and getattr(cancel_event, "is_set", lambda: False)():
+                raise _BatalUnduhAppImage()
+
+            if sha256_url:
+                try:
+                    with _http_request(sha256_url, timeout=15) as r:
+                        sums_text = r.read().decode("utf-8", errors="replace")
+                except Exception as e:
+                    _log("Gagal mengunduh SHA256SUMS: {}\n".format(e))
+                    try:
+                        os.remove(tmp_path)
+                    except Exception:
+                        pass
+                    return {
+                        "status": "error",
+                        "target_path": "",
+                        "relaunch_path": None,
+                        "error": "Gagal mengunduh SHA256SUMS untuk verifikasi.",
+                    }
+                expected = parse_sha256sums(sums_text, asset_name)
+                if expected:
+                    if not verifikasi_sha256_file(tmp_path, expected):
+                        _log("SHA-256 tidak cocok, membatalkan update.\n")
+                        try:
+                            os.remove(tmp_path)
+                        except Exception:
+                            pass
+                        return {
+                            "status": "error",
+                            "target_path": "",
+                            "relaunch_path": None,
+                            "error": "Verifikasi SHA-256 AppImage GAGAL (file korup/tidak asli).",
+                        }
+
+            try:
+                sz = os.path.getsize(tmp_path)
+            except Exception:
+                sz = 0
+            if sz <= 0:
+                try:
+                    os.remove(tmp_path)
+                except Exception:
+                    pass
+                return {
+                    "status": "error",
+                    "target_path": "",
+                    "relaunch_path": None,
+                    "error": "File unduhan AppImage kosong.",
+                }
+            if asset_size and sz != asset_size:
+                try:
+                    os.remove(tmp_path)
+                except Exception:
+                    pass
+                return {
+                    "status": "error",
+                    "target_path": "",
+                    "relaunch_path": None,
+                    "error": "Ukuran file unduhan tidak sesuai (terpotong).",
+                }
+
+            os.chmod(tmp_path, 0o755)
+            os.replace(tmp_path, target_appimage)
+            _log("AppImage berhasil diperbarui.\n")
+            return {
+                "status": "installed",
+                "target_path": target_appimage,
+                "relaunch_path": target_appimage,
+            }
+        except _BatalUnduhAppImage:
+            try:
+                if os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+            except Exception:
+                pass
+            return {
+                "status": "cancelled",
+                "target_path": "",
+                "relaunch_path": None,
+            }
+        except Exception as e:
+            try:
+                if os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+            except Exception:
+                pass
+            _log("Gagal mengunduh/memasang AppImage: {}\n".format(e))
+            return {
+                "status": "error",
+                "target_path": "",
+                "relaunch_path": None,
+                "error": str(e),
+            }
+    else:
+        try:
+            downloads = os.path.join(os.path.expanduser("~"), "Downloads")
+            os.makedirs(downloads, exist_ok=True)
+        except Exception:
+            downloads = os.path.expanduser("~")
+        dest = os.path.join(downloads, asset_name if asset_name else "WDB-Downloader-x86_64.AppImage")
+        tmp_path = dest + ".part"
+        try:
+            if os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except Exception:
+                    pass
+            _log("Mengunduh AppImage ke folder Downloads...\n")
+            _download_to(tmp_path, download_url)
+
+            if cancel_event is not None and getattr(cancel_event, "is_set", lambda: False)():
+                raise _BatalUnduhAppImage()
+
+            if sha256_url:
+                try:
+                    with _http_request(sha256_url, timeout=15) as r:
+                        sums_text = r.read().decode("utf-8", errors="replace")
+                except Exception as e:
+                    _log("Gagal mengunduh SHA256SUMS: {}\n".format(e))
+                    try:
+                        os.remove(tmp_path)
+                    except Exception:
+                        pass
+                    return {
+                        "status": "error",
+                        "target_path": "",
+                        "relaunch_path": None,
+                        "error": "Gagal mengunduh SHA256SUMS untuk verifikasi.",
+                    }
+                expected = parse_sha256sums(sums_text, asset_name)
+                if expected:
+                    if not verifikasi_sha256_file(tmp_path, expected):
+                        try:
+                            os.remove(tmp_path)
+                        except Exception:
+                            pass
+                        return {
+                            "status": "error",
+                            "target_path": "",
+                            "relaunch_path": None,
+                            "error": "Verifikasi SHA-256 AppImage GAGAL.",
+                        }
+
+            try:
+                sz = os.path.getsize(tmp_path)
+            except Exception:
+                sz = 0
+            if sz <= 0:
+                try:
+                    os.remove(tmp_path)
+                except Exception:
+                    pass
+                return {
+                    "status": "error",
+                    "target_path": "",
+                    "relaunch_path": None,
+                    "error": "File unduhan AppImage kosong.",
+                }
+            if asset_size and sz != asset_size:
+                try:
+                    os.remove(tmp_path)
+                except Exception:
+                    pass
+                return {
+                    "status": "error",
+                    "target_path": "",
+                    "relaunch_path": None,
+                    "error": "Ukuran file unduhan tidak sesuai (terpotong).",
+                }
+
+            os.replace(tmp_path, dest)
+            try:
+                os.chmod(dest, 0o755)
+            except Exception:
+                pass
+            _log("AppImage disimpan di {}\n".format(dest))
+            return {
+                "status": "downloaded_only",
+                "target_path": dest,
+                "relaunch_path": None,
+                "message": "AppImage disimpan di {}. Pindahkan/ganti manual lalu jalankan ulang.".format(dest),
+            }
+        except _BatalUnduhAppImage:
+            try:
+                if os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+            except Exception:
+                pass
+            return {
+                "status": "cancelled",
+                "target_path": "",
+                "relaunch_path": None,
+            }
+        except PermissionError:
+            try:
+                if os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+            except Exception:
+                pass
+            return {
+                "status": "downloaded_only",
+                "target_path": "",
+                "relaunch_path": None,
+                "error": "Permission denied.",
+            }
+        except Exception as e:
+            try:
+                if os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+            except Exception:
+                pass
+            _log("Gagal mengunduh AppImage: {}\n".format(e))
+            return {
+                "status": "error",
+                "target_path": "",
+                "relaunch_path": None,
+                "error": str(e),
+            }
+
+
+def siapkan_env_relaunch_appimage():
+    """Menyiapkan env bersih untuk meluncurkan AppImage baru."""
+    env = os.environ.copy()
+    for k in ("APPDIR", "APPIMAGE", "OWD", "ARGV0", "LD_LIBRARY_PATH", "LD_PRELOAD",
+              "PYTHONHOME", "PYTHONPATH", "_MEIPASS", "NUITKA_ONEFILE_PARENT"):
+        env.pop(k, None)
+    return env

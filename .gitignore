@@ -36,6 +36,12 @@ session.token
 wdb.lock
 build_fingerprint.json
 
+# Android signing secrets
+keystore.properties
+*.jks
+*.keystore
+*.p12
+
 # OS/editor cruft
 .DS_Store
 Thumbs.db

@@ -1,6 +1,7 @@
 
 import os
 import sys
+import json
 import tempfile
 import unittest
 from unittest import mock
@@ -376,3 +377,201 @@ class TestDeteksiKebutuhanCookies(unittest.TestCase):
                     }
                     eng.jalankan_tugas_unduhan("item1", ["yt-dlp", "https://example.com/v"], tmp, "https://example.com/v", False, {}, {}, cb)
                 self.assertEqual(pp.call_count, 2)
+
+
+class TestAppImageUpdater(unittest.TestCase):
+    def test_parse_versi_dan_lebih_baru(self):
+        self.assertEqual(eng.parse_versi("v1.0.2"), (1, 0, 2))
+        self.assertEqual(eng.parse_versi("1.10.0"), (1, 10, 0))
+        self.assertTrue(eng.is_versi_lebih_baru("v1.0.3", "1.0.2"))
+        self.assertTrue(eng.is_versi_lebih_baru("1.10.0", "1.9.0"))
+        self.assertFalse(eng.is_versi_lebih_baru("1.0.2", "1.0.2"))
+        self.assertFalse(eng.is_versi_lebih_baru("1.0.1", "1.0.2"))
+
+    def test_cek_update_appimage_skip_draft_prerelease_apk(self):
+        releases = [
+            {"draft": False, "prerelease": True, "tag_name": "v1.0.3", "assets": [
+                {"name": "WDB-Downloader-x86_64.AppImage", "browser_download_url": "http://x/app", "size": 10}
+            ], "html_url": "u", "body": "n"},
+            {"draft": True, "prerelease": False, "tag_name": "v1.0.4", "assets": [
+                {"name": "WDB-Downloader-x86_64.AppImage", "browser_download_url": "http://x/app2", "size": 10}
+            ], "html_url": "u", "body": "n"},
+            {"draft": False, "prerelease": False, "tag_name": "v1.0.5", "assets": [
+                {"name": "app-release.apk", "browser_download_url": "http://x/apk", "size": 10}
+            ], "html_url": "u", "body": "n"},
+            {"draft": False, "prerelease": False, "tag_name": "v1.0.6", "assets": [
+                {"name": "WDB-Downloader-x86_64.AppImage", "browser_download_url": "http://x/app3", "size": 10},
+                {"name": "SHA256SUMS.txt", "browser_download_url": "http://x/sums", "size": 10}
+            ], "html_url": "u", "body": "notes"},
+        ]
+
+        class CM:
+            def __init__(self, data):
+                self.data = data
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+            def read(self):
+                return json.dumps(self.data).encode()
+
+        # patch urlopen to return releases
+        import json as _json
+        fake = CM(releases)
+        with mock.patch("urllib.request.urlopen", return_value=fake):
+            info = eng.cek_update_appimage(versi_lokal="1.0.2")
+        self.assertEqual(info["status"], "update_available")
+        self.assertEqual(info["tag_name"], "v1.0.6")
+        self.assertEqual(info["asset_name"], "WDB-Downloader-x86_64.AppImage")
+        self.assertEqual(info["sha256_url"], "http://x/sums")
+
+    def test_cek_update_rate_limit(self):
+        import urllib.error
+        err = urllib.error.HTTPError("u", 403, "Forbidden", {}, None)
+        with mock.patch("urllib.request.urlopen", side_effect=err):
+            info = eng.cek_update_appimage(versi_lokal="1.0.2")
+        self.assertEqual(info["status"], "rate_limited")
+
+    def test_parse_sha256sums_dan_verifikasi(self):
+        teks = "abc123  other.zip\\ndef456  target.AppImage\\n"
+        # valid 64 hex
+        valid = "a" * 64
+        teks2 = "{}  target.AppImage\n".format(valid)
+        self.assertEqual(eng.parse_sha256sums(teks2, "target.AppImage"), valid)
+        with tempfile.TemporaryDirectory() as tmp:
+            p = os.path.join(tmp, "f.bin")
+            with open(p, "wb") as f:
+                f.write(b"hello")
+            import hashlib
+            h = hashlib.sha256(b"hello").hexdigest()
+            self.assertTrue(eng.verifikasi_sha256_file(p, h))
+            self.assertTrue(eng.verifikasi_sha256_file(p, h.upper()))
+            self.assertFalse(eng.verifikasi_sha256_file(p, "b" * 64))
+
+    def test_unduh_dan_pasang_appimage_installed(self):
+        import hashlib
+        content = b"NEWDATA"
+        h = hashlib.sha256(content).hexdigest()
+        sums = "{}  app.AppImage\\n".format(h)
+        # mock urlopen: first download app bytes, second sums
+        class Resp:
+            def __init__(self, data, headers=None):
+                self.data = data
+                self.pos = 0
+                self.headers = headers or {}
+            def read(self, n=-1):
+                if n == -1:
+                    chunk = self.data[self.pos:]
+                    self.pos = len(self.data)
+                    return chunk
+                chunk = self.data[self.pos:self.pos+n]
+                self.pos += len(chunk)
+                return chunk
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+            def geturl(self):
+                return ""
+        app_resp = Resp(content, {"Content-Length": str(len(content))})
+        sums_resp = Resp(sums.encode(), {"Content-Length": str(len(sums))})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            target = os.path.join(tmp, "WDB.AppImage")
+            with open(target, "wb") as f:
+                f.write(b"OLD")
+            os.chmod(target, 0o644)
+            with mock.patch.dict(os.environ, {"APPIMAGE": target}):
+                # urlopen side_effect order: download app, download sums
+                with mock.patch("urllib.request.urlopen", side_effect=[app_resp, sums_resp]):
+                    info = {"asset_name": "app.AppImage", "download_url": "http://x/app", "sha256_url": "http://x/sums", "asset_size": len(content)}
+                    res = eng.unduh_dan_pasang_appimage(info)
+            self.assertEqual(res["status"], "installed")
+            with open(target, "rb") as f:
+                self.assertEqual(f.read(), content)
+            import stat
+            self.assertTrue(os.stat(target).st_mode & 0o111)
+
+    def test_unduh_dan_pasang_appimage_hash_mismatch(self):
+        content = b"NEWDATA"
+        bad_hash = "b" * 64
+        sums = "{}  app.AppImage\n".format(bad_hash)
+        class Resp:
+            def __init__(self, data, headers=None):
+                self.data = data
+                self.pos = 0
+                self.headers = headers or {}
+            def read(self, n=-1):
+                if n == -1:
+                    chunk = self.data[self.pos:]
+                    self.pos = len(self.data)
+                    return chunk
+                chunk = self.data[self.pos:self.pos+n]
+                self.pos += len(chunk)
+                return chunk
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+        app_resp = Resp(content, {"Content-Length": str(len(content))})
+        sums_resp = Resp(sums.encode(), {"Content-Length": str(len(sums))})
+        with tempfile.TemporaryDirectory() as tmp:
+            target = os.path.join(tmp, "WDB.AppImage")
+            with open(target, "wb") as f:
+                f.write(b"OLD")
+            with mock.patch.dict(os.environ, {"APPIMAGE": target}):
+                with mock.patch("urllib.request.urlopen", side_effect=[app_resp, sums_resp]):
+                    info = {"asset_name": "app.AppImage", "download_url": "http://x/app", "sha256_url": "http://x/sums", "asset_size": len(content)}
+                    res = eng.unduh_dan_pasang_appimage(info)
+            self.assertEqual(res["status"], "error")
+            with open(target, "rb") as f:
+                self.assertEqual(f.read(), b"OLD")
+            self.assertFalse(os.path.exists(os.path.join(tmp, ".WDB-Downloader.update.part")))
+
+    def test_unduh_dan_pasang_appimage_readonly(self):
+        content = b"NEWDATA"
+        class Resp:
+            def __init__(self, data, headers=None):
+                self.data = data
+                self.pos = 0
+                self.headers = headers or {}
+            def read(self, n=-1):
+                if n == -1:
+                    chunk = self.data[self.pos:]
+                    self.pos = len(self.data)
+                    return chunk
+                chunk = self.data[self.pos:self.pos+n]
+                self.pos += len(chunk)
+                return chunk
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+        app_resp = Resp(content, {"Content-Length": str(len(content))})
+        with tempfile.TemporaryDirectory() as tmp:
+            target_dir = os.path.join(tmp, "ro")
+            os.makedirs(target_dir, exist_ok=True)
+            target = os.path.join(target_dir, "WDB.AppImage")
+            with open(target, "wb") as f:
+                f.write(b"OLD")
+            # make parent read-only
+            os.chmod(target_dir, 0o555)
+            dl_dir = os.path.join(tmp, "Downloads")
+            with mock.patch.dict(os.environ, {"APPIMAGE": target, "HOME": tmp}):
+                with mock.patch("urllib.request.urlopen", return_value=app_resp):
+                    info = {"asset_name": "app.AppImage", "download_url": "http://x/app", "sha256_url": "", "asset_size": len(content)}
+                    res = eng.unduh_dan_pasang_appimage(info)
+            os.chmod(target_dir, 0o755)
+            self.assertEqual(res["status"], "downloaded_only")
+            self.assertTrue(os.path.isfile(res["target_path"]))
+
+    def test_siapkan_env_relaunch_appimage(self):
+        with mock.patch.dict(os.environ, {
+            "APPDIR": "/tmp/mount", "APPIMAGE": "/tmp/x.AppImage", "OWD": "/",
+            "ARGV0": "x", "LD_LIBRARY_PATH": "/lib", "LD_PRELOAD": "y",
+            "PYTHONHOME": "/py", "PYTHONPATH": "/pp", "_MEIPASS": "/m",
+            "NUITKA_ONEFILE_PARENT": "z",
+        }, clear=False):
+            env = eng.siapkan_env_relaunch_appimage()
+        for k in ("APPDIR", "LD_LIBRARY_PATH", "PYTHONHOME", "PYTHONPATH"):
+            self.assertNotIn(k, env)
