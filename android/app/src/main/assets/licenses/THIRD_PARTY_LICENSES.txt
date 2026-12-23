@@ -1,0 +1,29 @@
+WDB Download Manager Pro (Android) - Third-Party Licenses
+===========================================================
+
+This application integrates and executes open-source download and media
+processing components. Their respective licenses apply:
+
+1. yt-dlp
+   License: The Unlicense (public domain dedication)
+   Project: https://github.com/yt-dlp/yt-dlp
+   License text: https://github.com/yt-dlp/yt-dlp/blob/master/LICENSE
+
+2. aria2
+   License: GNU General Public License version 2 or later (GPLv2+)
+   Project: https://github.com/aria2/aria2
+   License text: https://github.com/aria2/aria2/blob/master/COPYING
+
+3. FFmpeg
+   License: GNU General Public License version 3 (GPLv3)
+   Project: https://ffmpeg.org/
+   License information: https://ffmpeg.org/legal.html
+
+4. youtubedl-android
+   License: GNU General Public License version 3 (GPLv3)
+   Project: https://github.com/junkfood02/youtubedl-android
+   Bundles Python, QuickJS, FFmpeg, aria2c, and yt-dlp binaries for Android.
+
+5. AndroidX, Material Components, OkHttp, Gson
+   License: Apache License 2.0
+   https://www.apache.org/licenses/LICENSE-2.0

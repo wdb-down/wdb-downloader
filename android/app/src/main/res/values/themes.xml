@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.WdbDownloader" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/wdb_primary</item>
+        <item name="colorOnPrimary">@color/wdb_on_primary</item>
+        <item name="colorPrimaryContainer">@color/wdb_primary_container</item>
+        <item name="colorOnPrimaryContainer">@color/wdb_on_primary_container</item>
+        <item name="colorSecondary">@color/wdb_secondary</item>
+        <item name="colorSurface">@color/wdb_surface</item>
+        <item name="colorSurfaceVariant">@color/wdb_surface_variant</item>
+        <item name="colorOnSurface">@color/wdb_on_surface</item>
+        <item name="colorOnSurfaceVariant">@color/wdb_on_surface_variant</item>
+        <item name="colorOutline">@color/wdb_outline</item>
+        <item name="android:windowBackground">@color/wdb_surface</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+    </style>
+</resources>

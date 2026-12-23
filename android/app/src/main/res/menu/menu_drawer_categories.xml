@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android">
+    <group android:checkableBehavior="single">
+        <item
+            android:id="@+id/nav_cat_all"
+            android:icon="@android:drawable/ic_menu_agenda"
+            android:title="@string/cat_all" />
+        <item
+            android:id="@+id/nav_cat_compressed"
+            android:icon="@android:drawable/ic_menu_save"
+            android:title="@string/cat_compressed" />
+        <item
+            android:id="@+id/nav_cat_documents"
+            android:icon="@android:drawable/ic_menu_edit"
+            android:title="@string/cat_documents" />
+        <item
+            android:id="@+id/nav_cat_music"
+            android:icon="@android:drawable/ic_lock_silent_mode_off"
+            android:title="@string/cat_music" />
+        <item
+            android:id="@+id/nav_cat_pictures"
+            android:icon="@android:drawable/ic_menu_gallery"
+            android:title="@string/cat_pictures" />
+        <item
+            android:id="@+id/nav_cat_videos"
+            android:icon="@android:drawable/ic_media_play"
+            android:title="@string/cat_videos" />
+    </group>
+    <group android:checkableBehavior="single">
+        <item
+            android:id="@+id/nav_cat_unfinished"
+            android:icon="@android:drawable/ic_popup_sync"
+            android:title="@string/cat_unfinished" />
+        <item
+            android:id="@+id/nav_cat_finished"
+            android:icon="@android:drawable/checkbox_on_background"
+            android:title="@string/cat_finished" />
+    </group>
+</menu>

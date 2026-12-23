@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:id="@+id/ctx_start_resume" android:title="@string/ctx_start_resume" />
+    <item android:id="@+id/ctx_stop" android:title="@string/ctx_stop" />
+    <item android:id="@+id/ctx_stop_all" android:title="@string/ctx_stop_all" />
+    <item android:id="@+id/ctx_show_progress" android:title="@string/ctx_show_progress" />
+    <item android:id="@+id/ctx_rename_file" android:title="@string/ctx_rename_file" />
+    <item android:id="@+id/ctx_remove_list" android:title="@string/ctx_remove_list" />
+    <item android:id="@+id/ctx_delete_disk" android:title="@string/ctx_delete_disk" />
+    <item android:id="@+id/ctx_remove_completed" android:title="@string/ctx_remove_completed" />
+    <item android:id="@+id/ctx_redownload" android:title="@string/ctx_redownload" />
+    <item android:id="@+id/ctx_update_url" android:title="@string/ctx_update_url" />
+    <item android:id="@+id/ctx_open_file" android:title="@string/ctx_open_file" />
+    <item android:id="@+id/ctx_open_folder" android:title="@string/ctx_open_folder" />
+    <item android:id="@+id/ctx_copy_url" android:title="@string/ctx_copy_url" />
+    <item android:id="@+id/ctx_properties" android:title="@string/ctx_properties" />
+</menu>

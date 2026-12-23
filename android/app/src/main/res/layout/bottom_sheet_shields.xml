@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:padding="16dp">
+
+    <TextView
+        android:id="@+id/tvShieldsDomain"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:textAppearance="?attr/textAppearanceTitleMedium"
+        android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/tvShieldsBlockedCount"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:textAppearance="?attr/textAppearanceBodySmall"
+        android:textColor="?attr/colorOnSurfaceVariant" />
+
+    <com.google.android.material.materialswitch.MaterialSwitch
+        android:id="@+id/switchShieldsMaster"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
+        android:text="@string/brw_shields_toggle" />
+
+    <com.google.android.material.materialswitch.MaterialSwitch
+        android:id="@+id/switchShields3pCookies"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="@string/brw_shields_3p_cookies" />
+
+    <com.google.android.material.materialswitch.MaterialSwitch
+        android:id="@+id/switchShieldsHttpsOnly"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="@string/brw_shields_https_only" />
+
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/btnShieldsUpdateFilters"
+        style="@style/Widget.Material3.Button.OutlinedButton"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
+        android:text="@string/brw_shields_update_filters" />
+
+</LinearLayout>

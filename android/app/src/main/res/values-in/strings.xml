@@ -1,0 +1,264 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">WDB Download Manager Pro</string>
+    <string name="notif_channel_progress">Unduhan Berjalan</string>
+    <string name="notif_channel_completed">Unduhan Selesai</string>
+    <string name="action_open_file">Buka File</string>
+    <string name="action_open_folder">Buka Folder</string>
+    <string name="action_pause">Jeda</string>
+    <string name="action_resume">Lanjut</string>
+    <string name="action_cancel">Batal</string>
+
+    <!-- Bottom Navigation -->
+    <string name="nav_downloads">Unduhan</string>
+    <string name="nav_browser">Peramban</string>
+    <string name="nav_logs_settings">Log / Pengaturan</string>
+
+    <!-- Sidebar Categories -->
+    <string name="cat_header_title">Kategori WDB</string>
+    <string name="cat_header_subtitle">Antrean &amp; Filter Berkas</string>
+    <string name="cat_all">Semua Unduhan</string>
+    <string name="cat_compressed">Arsip / Kompresi</string>
+    <string name="cat_documents">Dokumen</string>
+    <string name="cat_music">Musik</string>
+    <string name="cat_pictures">Gambar</string>
+    <string name="cat_videos">Video</string>
+    <string name="cat_unfinished">Belum Selesai</string>
+    <string name="cat_finished">Selesai</string>
+    <string name="cat_count_format">%1$s (%2$d)</string>
+
+    <!-- Toolbar Actions -->
+    <string name="tb_add_url">Tambah URL</string>
+    <string name="tb_batch">Massal</string>
+    <string name="tb_pause_resume">Jeda / Lanjut</string>
+    <string name="tb_stop">Hentikan</string>
+    <string name="tb_stop_all">Hentikan Semua</string>
+    <string name="tb_delete">Hapus</string>
+    <string name="tb_clear_completed">Bersih Selesai</string>
+    <string name="tb_options">Opsi</string>
+    <string name="tb_speed_limit">Batas Kecepatan</string>
+    <string name="tb_view_icon">Tampilan Ikon</string>
+    <string name="tb_view_list">Tampilan Daftar</string>
+    <string name="tb_view_compact">Tampilan Ringkas</string>
+    <string name="tb_categories">Kategori</string>
+    <string name="tb_language">ID / EN</string>
+
+    <!-- Quick Bar -->
+    <string name="hint_quick_url">Tempel tautan video, audio, atau file…</string>
+    <string name="hint_save_folder">Lokasi folder simpan…</string>
+    <string name="btn_browse">Pilih</string>
+    <string name="btn_download_now">Unduh Sekarang</string>
+    <string name="btn_download_later">Unduh Nanti</string>
+    <string name="msg_enter_valid_url">Masukkan URL http/https yang valid.</string>
+    <string name="msg_cookies_missing">File cookies.txt tidak ditemukan! Impor cookies.txt di tab Log / Pengaturan.</string>
+
+    <!-- Options Panel -->
+    <string name="opt_format">Format</string>
+    <string name="opt_codec">Codec</string>
+    <string name="opt_bitrate">Bitrate</string>
+    <string name="opt_fps">FPS</string>
+    <string name="opt_connections">Koneksi</string>
+    <string name="opt_cookies">Cookies</string>
+    <string name="opt_trim_start">Mulai (00:00:00)</string>
+    <string name="opt_trim_end">Selesai (00:05:00)</string>
+    <string name="opt_referer">Referer URL (Opsional)</string>
+    <string name="opt_remove_ads">Hapus Iklan (SponsorBlock)</string>
+    <string name="opt_embed_thumb">Sematkan Sampul &amp; Metadata</string>
+    <string name="opt_embed_subs">Subtitle Otomatis (id, en)</string>
+    <string name="opt_auto_subfolder">Sub-Folder Otomatis (/1, /2…)</string>
+
+    <!-- Empty & Status Bar -->
+    <string name="empty_downloads_title">Belum ada unduhan di kategori ini</string>
+    <string name="empty_downloads_sub">Tempel tautan di atas atau ketuk + untuk menambah unduhan.</string>
+    <string name="status_bar_format">%1$d item  •  %2$s  •  Limit: %3$s  •  %4$s</string>
+    <string name="status_active_count">%1$d aktif</string>
+    <string name="status_idle">Siap</string>
+    <string name="limit_unlimited">Tanpa Batas</string>
+
+    <!-- Task Status Labels -->
+    <string name="st_queued">Mengantre</string>
+    <string name="st_starting">Memulai…</string>
+    <string name="st_preparing">Menyiapkan…</string>
+    <string name="st_downloading">Mengunduh</string>
+    <string name="st_assembling">Menyatukan…</string>
+    <string name="st_paused">Jeda</string>
+    <string name="st_completed">Selesai</string>
+    <string name="st_failed">Gagal</string>
+    <string name="st_canceled">Dihentikan</string>
+
+    <!-- Context Menu Actions -->
+    <string name="ctx_start_resume">Mulai / Lanjutkan</string>
+    <string name="ctx_pause">Jeda</string>
+    <string name="ctx_stop">Hentikan Unduhan</string>
+    <string name="ctx_stop_all">Hentikan Semua</string>
+    <string name="ctx_show_progress">Tampilkan Progres</string>
+    <string name="ctx_rename_file">Ubah Nama Berkas</string>
+    <string name="ctx_remove_list">Hapus dari Daftar</string>
+    <string name="ctx_delete_disk">Hapus dari Disk</string>
+    <string name="ctx_remove_completed">Bersihkan Yang Selesai</string>
+    <string name="ctx_redownload">Unduh Ulang</string>
+    <string name="ctx_update_url">Perbarui URL &amp; Lanjutkan</string>
+    <string name="ctx_open_file">Buka File</string>
+    <string name="ctx_open_folder">Buka Folder</string>
+    <string name="ctx_copy_url">Salin URL</string>
+    <string name="ctx_properties">Properti</string>
+
+    <!-- Dialogs Common -->
+    <string name="btn_apply">Terapkan</string>
+    <string name="btn_close">Tutup</string>
+    <string name="btn_save">Simpan</string>
+    <string name="btn_copy">Salin</string>
+    <string name="btn_clear">Bersihkan</string>
+    <string name="msg_copied">Disalin ke papan klip</string>
+    <string name="msg_file_missing">File fisik tidak ditemukan di penyimpanan.</string>
+    <string name="msg_no_open_app">Tidak ada aplikasi untuk membuka item ini.</string>
+
+    <!-- Rename & Update URL & Confirm Delete -->
+    <string name="dlg_rename_title">Ubah Nama Berkas</string>
+    <string name="dlg_rename_hint">Nama baru (tanpa ekstensi)</string>
+    <string name="dlg_rename_failed">Gagal mengubah nama: %1$s</string>
+    <string name="dlg_update_url_title">Perbarui URL &amp; Lanjutkan</string>
+    <string name="dlg_update_url_hint">Masukkan URL baru yang segar dari peramban (.part)</string>
+    <string name="dlg_delete_disk_title">Hapus dari Disk?</string>
+    <string name="dlg_delete_disk_msg">Hapus permanen "%1$s" beserta file sementara .part/.aria2 dari penyimpanan?</string>
+    <string name="dlg_delete_disk_multi_msg">Hapus permanen %1$d item terpilih beserta file sementaranya dari penyimpanan?</string>
+    <string name="btn_delete">Hapus</string>
+
+    <!-- Global Speed Limiter Dialog -->
+    <string name="dlg_global_limit_title">Pembatas Kecepatan Global</string>
+    <string name="dlg_global_limit_hint">Contoh: 500K, 2M (kosong = Tanpa Batas)</string>
+    <string name="msg_invalid_limit">Gunakan format seperti 500K, 2M, atau kosongkan untuk Tanpa Batas.</string>
+
+    <!-- Download Confirmation Sheet -->
+    <string name="confirm_title_default">Konfirmasi Unduhan</string>
+    <string name="confirm_subtitle_link">Atur lokasi &amp; opsi sebelum mengunduh</string>
+    <string name="confirm_subtitle_batch">Pilih folder simpan &amp; pengaturan untuk Unduhan Massal (All Ep)</string>
+    <string name="label_file_name">Nama Berkas</string>
+    <string name="label_target_url">Tautan Target</string>
+    <string name="label_referer_url">Tautan Referer</string>
+    <string name="label_category">Kategori</string>
+    <string name="chk_default_cat_folder">Folder Kategori Default (Download)</string>
+    <string name="label_save_to">Simpan Ke</string>
+    <string name="cat_opt_compressed">Arsip (Download/Compressed)</string>
+    <string name="cat_opt_documents">Dokumen (Download/Documents)</string>
+    <string name="cat_opt_music">Musik (Download/Music)</string>
+    <string name="cat_opt_pictures">Gambar (Download/Pictures)</string>
+    <string name="cat_opt_videos">Video (Download/Videos)</string>
+    <string name="cat_opt_general">Umum (Download)</string>
+    <string name="cat_opt_custom">Folder Kustom</string>
+
+    <!-- WDB Progress Sheet -->
+    <string name="prog_tab_status">Status unduhan</string>
+    <string name="prog_tab_limiter">Pembatas Kecepatan</string>
+    <string name="prog_file_size">Ukuran file</string>
+    <string name="prog_downloaded">Terunduh</string>
+    <string name="prog_speed">Kecepatan transfer</string>
+    <string name="prog_show_details">Tampilkan detail</string>
+    <string name="prog_hide_details">Sembunyikan detail</string>
+    <string name="prog_details_empty">Menunggu rincian koneksi / segmen…</string>
+    <string name="prog_btn_hide">Sembunyikan</string>
+    <string name="limiter_enable_task">Aktifkan pembatas kecepatan untuk unduhan ini</string>
+    <string name="limiter_value_hint">Nilai kecepatan</string>
+    <string name="limiter_save_global">Simpan sebagai batas kecepatan global</string>
+    <string name="limiter_applied">Batas kecepatan diterapkan: %1$s</string>
+
+    <!-- Batch Download Dialog -->
+    <string name="batch_title">Unduhan Massal</string>
+    <string name="batch_hint_urls">Satu URL per baris (baris diawali # diabaikan)</string>
+    <string name="batch_load_txt">Muat .txt</string>
+    <string name="batch_paste">Tempel</string>
+    <string name="batch_concurrent">Unduhan Bersamaan</string>
+    <string name="batch_start_now">Mulai antrean langsung</string>
+    <string name="batch_enqueue_btn">Tambah ke Antrean</string>
+    <string name="batch_added_count">%1$d unduhan ditambahkan ke antrean</string>
+    <string name="batch_no_valid_urls">Tidak ditemukan URL http/https yang valid.</string>
+
+    <!-- Properties Dialog -->
+    <string name="props_title">Properti Unduhan</string>
+    <string name="props_save_location">Lokasi Simpan</string>
+    <string name="props_engine_progress">Mesin / Progres</string>
+    <string name="props_open_url">Buka URL</string>
+    <string name="props_unknown_size">Tidak diketahui</string>
+    <string name="props_meta_format">%1$s  •  %2$s selesai  •  %3$s koneksi  •  Limit: %4$s</string>
+
+    <!-- Browser Placeholder (Fase 3) -->
+    <string name="browser_placeholder_title">Peramban Sniffer Media Terpadu</string>
+    <string name="browser_placeholder_desc">Peramban WebView dengan pemblokir iklan, pengelola bookmark, tombol sniffer media mengambang, dan ekstraktor episode TikTok ShortDrama akan diintegrasikan pada Fase 3.</string>
+
+    <!-- Logs / Settings Tab -->
+    <string name="logs_title">Terminal Log Mesin</string>
+    <string name="settings_title">Pengaturan &amp; Pemeliharaan</string>
+    <string name="set_language">Bahasa Aplikasi</string>
+    <string name="set_notify_done">Notifikasi Unduhan Selesai</string>
+    <string name="set_auto_cat">Folder Kategori Otomatis (Download/*)</string>
+    <string name="set_insecure_tls">Izinkan TLS Tidak Aman (Lewati Cek SSL)</string>
+    <string name="set_import_cookies">Impor cookies.txt</string>
+    <string name="set_cookies_status_ok">cookies.txt terpasang (%1$d byte)</string>
+    <string name="set_cookies_status_none">Belum ada cookies.txt</string>
+    <string name="set_update_ytdlp">Perbarui Mesin yt-dlp</string>
+    <string name="set_updating_ytdlp">Memperbarui yt-dlp…</string>
+    <string name="set_all_files_access">Izin Akses Semua Berkas</string>
+    <string name="set_battery_opt">Abaikan Optimasi Baterai</string>
+    <string name="set_export_history">Ekspor history.json</string>
+    <string name="set_import_history">Impor history.json</string>
+    <string name="dlg_mitm_title">Peringatan Keamanan: TLS Tidak Aman</string>
+    <string name="dlg_mitm_msg">Menonaktifkan verifikasi sertifikat SSL/TLS membuat unduhan, header, dan cookie Anda rentan terhadap serangan Man-in-the-Middle (MITM) pada jaringan tidak tepercaya.\n\nAktifkan sementara hanya untuk server tepercaya.</string>
+    <string name="btn_enable_anyway">Tetap Aktifkan</string>
+
+    <!-- Fase 3: Browser & Shields & Hybrid Bridge -->
+    <string name="brw_hint_url">Cari atau masukkan alamat web…</string>
+    <string name="brw_back">Mundur</string>
+    <string name="brw_forward">Maju</string>
+    <string name="brw_reload">Muat Ulang</string>
+    <string name="brw_shields">Tameng</string>
+    <string name="brw_tabs">Tab</string>
+    <string name="brw_menu">Menu Peramban</string>
+    <string name="brw_new_tab">Tab Baru</string>
+    <string name="brw_new_incognito">Tab Penyamaran Baru</string>
+    <string name="brw_incognito_badge">Penyamaran</string>
+    <string name="brw_desktop_site">Situs Desktop</string>
+    <string name="brw_force_dark">Paksa Mode Gelap</string>
+    <string name="brw_bg_play">Putar di Latar Belakang</string>
+    <string name="brw_bookmarks">Markah</string>
+    <string name="brw_add_bookmark">Simpan Markah Halaman Ini</string>
+    <string name="brw_history">Riwayat</string>
+    <string name="brw_find_in_page">Cari di Halaman</string>
+    <string name="brw_find_hint">Cari teks di halaman…</string>
+    <string name="brw_popup_blocked">Pop-up diblokir</string>
+    <string name="brw_allow">Izinkan</string>
+    <string name="brw_shields_title">Tameng WDB untuk %1$s</string>
+    <string name="brw_shields_blocked">%1$d pelacak &amp; iklan diblokir di halaman ini</string>
+    <string name="brw_shields_toggle">Tameng Aktif (Blokir Iklan &amp; Pelacak)</string>
+    <string name="brw_shields_3p_cookies">Blokir Cookie Pihak Ketiga</string>
+    <string name="brw_shields_https_only">Paksa HTTPS-Only</string>
+    <string name="brw_shields_update_filters">Perbarui Filter Adblock</string>
+    <string name="brw_filters_updated">Filter diperbarui (%1$d aturan)</string>
+    <string name="brw_wdb_pill">⬇ WDB (%1$d)</string>
+    <string name="brw_all_ep_pill">Semua Ep (%1$d)</string>
+    <string name="brw_captured_title">Aliran Media Tertangkap</string>
+    <string name="brw_captured_empty">Putar video di halaman untuk menangkap stream.</string>
+    <string name="brw_download_current_page">Unduh Halaman Ini via yt-dlp</string>
+    <string name="brw_episodes_title">Daftar Episode Serial Terdeteksi</string>
+    <string name="brw_download_all_ep">Unduh Semua Episode</string>
+    <string name="brw_history_search_hint">Cari riwayat…</string>
+    <string name="brw_bookmark_saved">Markah disimpan</string>
+    <string name="set_local_bridge">Server Ekstensi Lokal (127.0.0.1:6868)</string>
+    <string name="set_local_bridge_desc">Izinkan ekstensi WDB di Firefox/Kiwi/Mises mengirim tautan</string>
+    <string name="msg_local_bridge_running">Server Lokal aktif di 127.0.0.1:6868</string>
+
+    <!-- Fase 4: App Auto-Update & About/Licenses -->
+    <string name="set_auto_check_updates">Periksa Pembaruan Aplikasi Otomatis</string>
+    <string name="set_check_updates_now">Periksa Pembaruan Sekarang</string>
+    <string name="set_checking_updates">Memeriksa GitHub Releases…</string>
+    <string name="upd_available_title">Pembaruan Tersedia: %1$s</string>
+    <string name="upd_available_msg">Versi lebih baru (%1$s) tersedia untuk perangkat Anda (%2$s). Unduh dan pasang %3$s?</string>
+    <string name="upd_btn_install">Unduh &amp; Pasang</string>
+    <string name="upd_up_to_date">Anda sudah memakai versi terbaru (%1$s).</string>
+    <string name="upd_downloading">Mengunduh APK pembaruan…</string>
+    <string name="upd_install_permission">Berikan izin "Instal Aplikasi Tidak Dikenal", lalu ketuk Periksa Pembaruan lagi.</string>
+    <string name="set_about_licenses">Tentang &amp; Lisensi (GPLv3+)</string>
+    <string name="about_title">Tentang WDB Download Manager Pro</string>
+    <string name="about_version">Versi %1$s (GPLv3+)</string>
+    <string name="about_gpl_tab">Lisensi GPLv3+</string>
+    <string name="about_third_party_tab">Lisensi Pihak Ketiga</string>
+</resources>

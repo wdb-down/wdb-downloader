@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="wdb_primary">#1F6FEB</color>
+    <color name="wdb_on_primary">#FFFFFF</color>
+    <color name="wdb_primary_container">#D8E6FF</color>
+    <color name="wdb_on_primary_container">#001A41</color>
+    <color name="wdb_secondary">#565E71</color>
+    <color name="wdb_surface">#F6F8FA</color>
+    <color name="wdb_surface_variant">#EAEFF5</color>
+    <color name="wdb_on_surface">#1F2328</color>
+    <color name="wdb_on_surface_variant">#57606A</color>
+    <color name="wdb_outline">#D0D7DE</color>
+
+    <color name="wdb_status_done">#1A7F37</color>
+    <color name="wdb_status_downloading">#1F6FEB</color>
+    <color name="wdb_status_paused">#9A6700</color>
+    <color name="wdb_status_failed">#CF222E</color>
+    <color name="wdb_status_queued">#6E7781</color>
+
+    <color name="wdb_terminal_bg">#0A0E14</color>
+    <color name="wdb_terminal_fg">#3FB950</color>
+</resources>

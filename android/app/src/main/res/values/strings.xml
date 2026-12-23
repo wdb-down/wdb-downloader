@@ -1,0 +1,264 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">WDB Download Manager Pro</string>
+    <string name="notif_channel_progress">Active Downloads</string>
+    <string name="notif_channel_completed">Completed Downloads</string>
+    <string name="action_open_file">Open File</string>
+    <string name="action_open_folder">Open Folder</string>
+    <string name="action_pause">Pause</string>
+    <string name="action_resume">Resume</string>
+    <string name="action_cancel">Cancel</string>
+
+    <!-- Bottom Navigation -->
+    <string name="nav_downloads">Downloads</string>
+    <string name="nav_browser">Browser</string>
+    <string name="nav_logs_settings">Logs / Settings</string>
+
+    <!-- Sidebar Categories -->
+    <string name="cat_header_title">WDB Categories</string>
+    <string name="cat_header_subtitle">Queue &amp; File Filters</string>
+    <string name="cat_all">All Downloads</string>
+    <string name="cat_compressed">Compressed</string>
+    <string name="cat_documents">Documents</string>
+    <string name="cat_music">Music</string>
+    <string name="cat_pictures">Pictures</string>
+    <string name="cat_videos">Videos</string>
+    <string name="cat_unfinished">Unfinished</string>
+    <string name="cat_finished">Finished</string>
+    <string name="cat_count_format">%1$s (%2$d)</string>
+
+    <!-- Toolbar Actions -->
+    <string name="tb_add_url">Add URL</string>
+    <string name="tb_batch">Batch</string>
+    <string name="tb_pause_resume">Pause / Resume</string>
+    <string name="tb_stop">Stop</string>
+    <string name="tb_stop_all">Stop All</string>
+    <string name="tb_delete">Delete</string>
+    <string name="tb_clear_completed">Clear Done</string>
+    <string name="tb_options">Options</string>
+    <string name="tb_speed_limit">Speed Limit</string>
+    <string name="tb_view_icon">Icon View</string>
+    <string name="tb_view_list">List View</string>
+    <string name="tb_view_compact">Compact View</string>
+    <string name="tb_categories">Categories</string>
+    <string name="tb_language">EN / ID</string>
+
+    <!-- Quick Bar -->
+    <string name="hint_quick_url">Paste video, audio, or file URL…</string>
+    <string name="hint_save_folder">Save folder path…</string>
+    <string name="btn_browse">Browse</string>
+    <string name="btn_download_now">Download Now</string>
+    <string name="btn_download_later">Download Later</string>
+    <string name="msg_enter_valid_url">Please enter a valid http/https URL.</string>
+    <string name="msg_cookies_missing">cookies.txt not found! Import cookies.txt in Logs / Settings first.</string>
+
+    <!-- Options Panel -->
+    <string name="opt_format">Format</string>
+    <string name="opt_codec">Codec</string>
+    <string name="opt_bitrate">Bitrate</string>
+    <string name="opt_fps">FPS</string>
+    <string name="opt_connections">Connections</string>
+    <string name="opt_cookies">Cookies</string>
+    <string name="opt_trim_start">Start (00:00:00)</string>
+    <string name="opt_trim_end">End (00:05:00)</string>
+    <string name="opt_referer">Referer URL (Optional)</string>
+    <string name="opt_remove_ads">Remove Ads (SponsorBlock)</string>
+    <string name="opt_embed_thumb">Embed Thumbnail &amp; Metadata</string>
+    <string name="opt_embed_subs">Auto Subtitles (id, en)</string>
+    <string name="opt_auto_subfolder">Auto Sub-Folders (/1, /2…)</string>
+
+    <!-- Empty & Status Bar -->
+    <string name="empty_downloads_title">No downloads in this view</string>
+    <string name="empty_downloads_sub">Paste a link above or tap + to add a download.</string>
+    <string name="status_bar_format">%1$d items  •  %2$s  •  Limit: %3$s  •  %4$s</string>
+    <string name="status_active_count">%1$d active</string>
+    <string name="status_idle">Idle</string>
+    <string name="limit_unlimited">Unlimited</string>
+
+    <!-- Task Status Labels -->
+    <string name="st_queued">Queued</string>
+    <string name="st_starting">Starting…</string>
+    <string name="st_preparing">Preparing…</string>
+    <string name="st_downloading">Downloading</string>
+    <string name="st_assembling">Merging / Assembling…</string>
+    <string name="st_paused">Paused</string>
+    <string name="st_completed">Completed</string>
+    <string name="st_failed">Failed</string>
+    <string name="st_canceled">Stopped</string>
+
+    <!-- Context Menu Actions -->
+    <string name="ctx_start_resume">Start / Resume</string>
+    <string name="ctx_pause">Pause</string>
+    <string name="ctx_stop">Stop Download</string>
+    <string name="ctx_stop_all">Stop All</string>
+    <string name="ctx_show_progress">Show Progress</string>
+    <string name="ctx_rename_file">Rename File</string>
+    <string name="ctx_remove_list">Remove from List</string>
+    <string name="ctx_delete_disk">Delete from Disk</string>
+    <string name="ctx_remove_completed">Remove All Completed</string>
+    <string name="ctx_redownload">Redownload</string>
+    <string name="ctx_update_url">Update URL &amp; Resume</string>
+    <string name="ctx_open_file">Open File</string>
+    <string name="ctx_open_folder">Open Folder</string>
+    <string name="ctx_copy_url">Copy URL</string>
+    <string name="ctx_properties">Properties</string>
+
+    <!-- Dialogs Common -->
+    <string name="btn_apply">Apply</string>
+    <string name="btn_close">Close</string>
+    <string name="btn_save">Save</string>
+    <string name="btn_copy">Copy</string>
+    <string name="btn_clear">Clear</string>
+    <string name="msg_copied">Copied to clipboard</string>
+    <string name="msg_file_missing">Physical file not found on disk.</string>
+    <string name="msg_no_open_app">No app available to open this item.</string>
+
+    <!-- Rename & Update URL & Confirm Delete -->
+    <string name="dlg_rename_title">Rename File</string>
+    <string name="dlg_rename_hint">New file name (without extension)</string>
+    <string name="dlg_rename_failed">Failed to rename file: %1$s</string>
+    <string name="dlg_update_url_title">Update URL &amp; Resume</string>
+    <string name="dlg_update_url_hint">Enter fresh URL from browser to resume (.part)</string>
+    <string name="dlg_delete_disk_title">Delete from Disk?</string>
+    <string name="dlg_delete_disk_msg">Permanently delete "%1$s" and its temporary .part/.aria2 files from disk?</string>
+    <string name="dlg_delete_disk_multi_msg">Permanently delete %1$d selected item(s) and their temporary files from disk?</string>
+    <string name="btn_delete">Delete</string>
+
+    <!-- Global Speed Limiter Dialog -->
+    <string name="dlg_global_limit_title">Global Speed Limiter</string>
+    <string name="dlg_global_limit_hint">e.g. 500K, 2M (empty = Unlimited)</string>
+    <string name="msg_invalid_limit">Use format like 500K, 2M, or leave empty for Unlimited.</string>
+
+    <!-- Download Confirmation Sheet -->
+    <string name="confirm_title_default">Download Confirmation</string>
+    <string name="confirm_subtitle_link">Ready to configure and start your download</string>
+    <string name="confirm_subtitle_batch">Choose save folder &amp; settings for Batch Setup (All Ep)</string>
+    <string name="label_file_name">File Name</string>
+    <string name="label_target_url">Target URL</string>
+    <string name="label_referer_url">Referer URL</string>
+    <string name="label_category">Category</string>
+    <string name="chk_default_cat_folder">Default Category Folder (Download)</string>
+    <string name="label_save_to">Save To</string>
+    <string name="cat_opt_compressed">Compressed (Download/Compressed)</string>
+    <string name="cat_opt_documents">Documents (Download/Documents)</string>
+    <string name="cat_opt_music">Music (Download/Music)</string>
+    <string name="cat_opt_pictures">Pictures (Download/Pictures)</string>
+    <string name="cat_opt_videos">Videos (Download/Videos)</string>
+    <string name="cat_opt_general">General (Download)</string>
+    <string name="cat_opt_custom">Custom Folder</string>
+
+    <!-- WDB Progress Sheet -->
+    <string name="prog_tab_status">Download status</string>
+    <string name="prog_tab_limiter">Speed Limiter</string>
+    <string name="prog_file_size">File size</string>
+    <string name="prog_downloaded">Downloaded</string>
+    <string name="prog_speed">Transfer rate</string>
+    <string name="prog_show_details">Show details</string>
+    <string name="prog_hide_details">Hide details</string>
+    <string name="prog_details_empty">Waiting for connection / segment breakdown…</string>
+    <string name="prog_btn_hide">Hide</string>
+    <string name="limiter_enable_task">Enable speed limiter for this download</string>
+    <string name="limiter_value_hint">Speed value</string>
+    <string name="limiter_save_global">Remember as global speed limit</string>
+    <string name="limiter_applied">Speed limit applied: %1$s</string>
+
+    <!-- Batch Download Dialog -->
+    <string name="batch_title">Batch Download</string>
+    <string name="batch_hint_urls">One URL per line (lines starting with # are ignored)</string>
+    <string name="batch_load_txt">Load .txt</string>
+    <string name="batch_paste">Paste</string>
+    <string name="batch_concurrent">Concurrent Downloads</string>
+    <string name="batch_start_now">Start queue immediately</string>
+    <string name="batch_enqueue_btn">Add to Queue</string>
+    <string name="batch_added_count">Added %1$d download(s) to queue</string>
+    <string name="batch_no_valid_urls">No valid http/https URLs found.</string>
+
+    <!-- Properties Dialog -->
+    <string name="props_title">Download Properties</string>
+    <string name="props_save_location">Save Location</string>
+    <string name="props_engine_progress">Engine / Progress</string>
+    <string name="props_open_url">Open URL</string>
+    <string name="props_unknown_size">Unknown</string>
+    <string name="props_meta_format">%1$s  •  %2$s completed  •  %3$s conn  •  Limit: %4$s</string>
+
+    <!-- Browser Placeholder (Fase 3) -->
+    <string name="browser_placeholder_title">Built-in Media Sniffer Browser</string>
+    <string name="browser_placeholder_desc">WebView browser with ad-blocker, bookmark manager, floating media sniffer button, and TikTok ShortDrama episode extractor will be integrated in Phase 3.</string>
+
+    <!-- Logs / Settings Tab -->
+    <string name="logs_title">Engine Terminal Log</string>
+    <string name="settings_title">Settings &amp; Maintenance</string>
+    <string name="set_language">App Language</string>
+    <string name="set_notify_done">Completion Notifications</string>
+    <string name="set_auto_cat">Auto Category Folders (Download/*)</string>
+    <string name="set_insecure_tls">Allow Insecure TLS (Skip SSL Verify)</string>
+    <string name="set_import_cookies">Import cookies.txt</string>
+    <string name="set_cookies_status_ok">cookies.txt installed (%1$d bytes)</string>
+    <string name="set_cookies_status_none">No cookies.txt imported</string>
+    <string name="set_update_ytdlp">Update yt-dlp Engine</string>
+    <string name="set_updating_ytdlp">Updating yt-dlp…</string>
+    <string name="set_all_files_access">Grant All Files Access</string>
+    <string name="set_battery_opt">Ignore Battery Optimizations</string>
+    <string name="set_export_history">Export history.json</string>
+    <string name="set_import_history">Import history.json</string>
+    <string name="dlg_mitm_title">Security Warning: Insecure TLS</string>
+    <string name="dlg_mitm_msg">Disabling SSL/TLS certificate verification exposes your downloads, headers, and cookies to Man-in-the-Middle (MITM) interception on untrusted networks.\n\nEnable this temporarily only for trusted servers with broken certificates.</string>
+    <string name="btn_enable_anyway">Enable Anyway</string>
+
+    <!-- Fase 3: Browser & Shields & Hybrid Bridge -->
+    <string name="brw_hint_url">Search or enter web address…</string>
+    <string name="brw_back">Back</string>
+    <string name="brw_forward">Forward</string>
+    <string name="brw_reload">Reload</string>
+    <string name="brw_shields">Shields</string>
+    <string name="brw_tabs">Tabs</string>
+    <string name="brw_menu">Browser Menu</string>
+    <string name="brw_new_tab">New Tab</string>
+    <string name="brw_new_incognito">New Incognito Tab</string>
+    <string name="brw_incognito_badge">Incognito</string>
+    <string name="brw_desktop_site">Desktop Site</string>
+    <string name="brw_force_dark">Force Dark Mode</string>
+    <string name="brw_bg_play">Background Play</string>
+    <string name="brw_bookmarks">Bookmarks</string>
+    <string name="brw_add_bookmark">Bookmark This Page</string>
+    <string name="brw_history">History</string>
+    <string name="brw_find_in_page">Find in Page</string>
+    <string name="brw_find_hint">Find text on page…</string>
+    <string name="brw_popup_blocked">Pop-up blocked</string>
+    <string name="brw_allow">Allow</string>
+    <string name="brw_shields_title">WDB Shields for %1$s</string>
+    <string name="brw_shields_blocked">%1$d trackers &amp; ads blocked on this page</string>
+    <string name="brw_shields_toggle">Shields Enabled (Ad &amp; Tracker Block)</string>
+    <string name="brw_shields_3p_cookies">Block 3rd-Party Cookies</string>
+    <string name="brw_shields_https_only">HTTPS-Only Upgrades</string>
+    <string name="brw_shields_update_filters">Update Adblock Filters</string>
+    <string name="brw_filters_updated">Filters updated (%1$d rules)</string>
+    <string name="brw_wdb_pill">⬇ WDB (%1$d)</string>
+    <string name="brw_all_ep_pill">All Ep (%1$d)</string>
+    <string name="brw_captured_title">Captured Media Streams</string>
+    <string name="brw_captured_empty">Play a video on the page to sniff streams.</string>
+    <string name="brw_download_current_page">Download Current Page via yt-dlp</string>
+    <string name="brw_episodes_title">Detected Series Episodes</string>
+    <string name="brw_download_all_ep">Download All Episodes</string>
+    <string name="brw_history_search_hint">Search history…</string>
+    <string name="brw_bookmark_saved">Bookmark saved</string>
+    <string name="set_local_bridge">Local Extension Server (127.0.0.1:6868)</string>
+    <string name="set_local_bridge_desc">Allows Firefox/Kiwi/Mises WDB extension to send links</string>
+    <string name="msg_local_bridge_running">Local Bridge active on 127.0.0.1:6868</string>
+
+    <!-- Fase 4: App Auto-Update & About/Licenses -->
+    <string name="set_auto_check_updates">Auto-Check App Updates</string>
+    <string name="set_check_updates_now">Check for Updates Now</string>
+    <string name="set_checking_updates">Checking GitHub Releases…</string>
+    <string name="upd_available_title">Update Available: %1$s</string>
+    <string name="upd_available_msg">A newer version (%1$s) is available for your device (%2$s). Download and install %3$s?</string>
+    <string name="upd_btn_install">Download &amp; Install</string>
+    <string name="upd_up_to_date">You are running the latest version (%1$s).</string>
+    <string name="upd_downloading">Downloading update APK…</string>
+    <string name="upd_install_permission">Grant "Install Unknown Apps" permission, then tap Check for Updates again.</string>
+    <string name="set_about_licenses">About &amp; Licenses (GPLv3+)</string>
+    <string name="about_title">About WDB Download Manager Pro</string>
+    <string name="about_version">Version %1$s (GPLv3+)</string>
+    <string name="about_gpl_tab">GPLv3+ License</string>
+    <string name="about_third_party_tab">Third-Party Licenses</string>
+</resources>
