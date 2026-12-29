@@ -18,7 +18,7 @@ from logging.handlers import RotatingFileHandler
 
 IS_WINDOWS = os.name == "nt"
 IS_APPIMAGE = bool(os.environ.get("APPIMAGE"))
-APP_VERSION = "1.0.4"
+APP_VERSION = "1.0.5"
 
 def _folder_data_wdb():
     if IS_WINDOWS:
@@ -556,6 +556,24 @@ def ringkas_pesan_error(err_text, is_id=False):
     if any(k in low for k in ("ssl", "certificate", "handshake")):
         return "SSL Error"
     return ""
+def _rakit_args_aria2_handoff(
+    conn_count, piece_selector="default", timeout_s=8,
+    allow_insecure_tls=False, global_speed_limit=""
+):
+    """Merakit string --downloader-args aria2c untuk mode handoff yt-dlp."""
+    args = (
+        f"aria2c:-x {conn_count} -s {conn_count} -j {conn_count} -k 1M "
+        f"--min-split-size=1M --disk-cache=64M --file-allocation=none "
+        f"--stream-piece-selector={piece_selector} --summary-interval=1 "
+        f"--show-console-readout=false --timeout={timeout_s} --max-tries=0 --retry-wait=1"
+    )
+    if allow_insecure_tls:
+        args += " --check-certificate=false"
+    if global_speed_limit:
+        args += f" --max-overall-download-limit={global_speed_limit}"
+    return args
+
+
 def rakit_perintah_unduh(
     url, target_dir, custom_filename, fmt_idx, cdc_idx, brw_idx,
     conn_val, bitrate_val, fps_val, ref_val, start_time, end_time,
@@ -694,15 +712,22 @@ def rakit_perintah_unduh(
         cmd = [ytdlp_bin, '--no-overwrites', '--continue', '--newline', '--impersonate', 'chrome']
         if allow_insecure_tls:
             cmd.append('--no-check-certificates')
-        if not is_youtube:
-            aria2_handoff_args = f"aria2c:-x {aria2_safe_conn} -s {aria2_safe_conn} -j {aria2_safe_conn} -k 1M --min-split-size=1M --disk-cache=64M --file-allocation=none --stream-piece-selector=geom --summary-interval=1 --show-console-readout=false --timeout=8 --max-tries=0 --retry-wait=1"
-            if allow_insecure_tls:
-                aria2_handoff_args += " --check-certificate=false"
-            if global_speed_limit:
-                aria2_handoff_args += f" --max-overall-download-limit={global_speed_limit}"
-            cmd.extend(['--downloader', 'http,https,m3u8:aria2c', '--downloader-args', aria2_handoff_args])
+        if is_youtube:
+            for js_rt in ("node", "deno", "bun"):
+                if shutil.which(js_rt):
+                    cmd.extend(['--js-runtimes', js_rt])
+                    break
+            aria2_yt_args = _rakit_args_aria2_handoff(
+                aria2_safe_conn, piece_selector="default", timeout_s=10,
+                allow_insecure_tls=allow_insecure_tls, global_speed_limit=global_speed_limit
+            )
+            cmd.extend(['--downloader', 'aria2c', '--downloader-args', aria2_yt_args])
         else:
-            cmd.extend(['--http-chunk-size', '10M'])
+            aria2_handoff_args = _rakit_args_aria2_handoff(
+                aria2_safe_conn, piece_selector="geom", timeout_s=8,
+                allow_insecure_tls=allow_insecure_tls, global_speed_limit=global_speed_limit
+            )
+            cmd.extend(['--downloader', 'http,https,m3u8:aria2c', '--downloader-args', aria2_handoff_args])
 
         if not is_youtube:
             cmd.extend([
@@ -781,7 +806,7 @@ def rakit_perintah_unduh(
             cmd.extend(['--add-header', 'Sec-Fetch-Dest: empty'])
             cmd.extend(['--add-header', 'Sec-Fetch-Mode: cors'])
 
-        cmd.extend(['--extractor-args', 'youtube:player_client=default'])
+        # Biarkan yt-dlp memilih strategi player_client tercepat bawaannya (tanpa memaksa default)
         for js_rt in ("node", "deno", "bun"):
             if shutil.which(js_rt):
                 cmd.extend(['--js-runtimes', js_rt])
@@ -830,13 +855,16 @@ def rakit_perintah_unduh(
         if start_time or end_time:
             cmd.extend(['--download-sections', f"*{start_time if start_time else '00:00:00'}-{end_time if end_time else 'inf'}"])
         elif is_youtube:
-            cmd.extend(['--http-chunk-size', '10M'])
+            aria2_yt_args = _rakit_args_aria2_handoff(
+                aria2_safe_conn, piece_selector="default", timeout_s=10,
+                allow_insecure_tls=allow_insecure_tls, global_speed_limit=global_speed_limit
+            )
+            cmd.extend(['--downloader', 'aria2c', '--downloader-args', aria2_yt_args])
         else:
-            aria2_handoff_args = f"aria2c:-x {aria2_safe_conn} -s {aria2_safe_conn} -j {aria2_safe_conn} -k 1M --min-split-size=1M --disk-cache=64M --file-allocation=none --stream-piece-selector=default --summary-interval=1 --show-console-readout=false --timeout=8 --max-tries=0 --retry-wait=1"
-            if allow_insecure_tls:
-                aria2_handoff_args += " --check-certificate=false"
-            if global_speed_limit:
-                aria2_handoff_args += f" --max-overall-download-limit={global_speed_limit}"
+            aria2_handoff_args = _rakit_args_aria2_handoff(
+                aria2_safe_conn, piece_selector="default", timeout_s=8,
+                allow_insecure_tls=allow_insecure_tls, global_speed_limit=global_speed_limit
+            )
             cmd.extend(['--downloader', 'aria2c', '--downloader-args', aria2_handoff_args])
 
         if 0 < brw_idx <= 4:
@@ -1570,6 +1598,9 @@ def jalankan_tugas_unduhan(item_id, cmd, target_dir, target_url, is_auto_folder,
                     cmd_fallback.append(arg)
                 if '--impersonate' not in cmd_fallback:
                     cmd_fallback[1:1] = ['--impersonate', 'chrome']
+                is_yt_target = ('youtube.com' in target_url.lower() or 'youtu.be' in target_url.lower())
+                if is_yt_target and '--http-chunk-size' not in cmd_fallback:
+                    cmd_fallback[1:1] = ['--http-chunk-size', '10M']
             elif is_aria2_pure:
                 ytdlp_bin = cari_biner("yt-dlp", ("/usr/local/bin/yt-dlp",))
                 cmd_fallback = [

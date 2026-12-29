@@ -159,15 +159,87 @@ class TestRakitPerintahUnduh(unittest.TestCase):
             )
             self.assertIn("--check-certificate=false", cmd_insec)
 
-    def test_youtube_pakai_native_ytdlp_dan_tls_default_on(self):
+    def test_youtube_pakai_aria2_aman_tanpa_paksa_player_client(self):
         with tempfile.TemporaryDirectory() as tmp:
-            cmd_yt, _ = self._rakit(tmp, "https://www.youtube.com/watch?v=dQw4w9WgXcQ", fmt_idx=1, allow_insecure_tls=False)
-            self.assertNotIn("aria2c", cmd_yt)
-            self.assertIn("--http-chunk-size", cmd_yt)
+            cmd_yt, _ = self._rakit(
+                tmp, "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                fmt_idx=1, conn_val="32", allow_insecure_tls=False
+            )
+            self.assertNotIn("youtube:player_client=default", cmd_yt)
+            self.assertIn("--downloader", cmd_yt)
+            self.assertEqual(cmd_yt[cmd_yt.index("--downloader") + 1], "aria2c")
+            dl_args = cmd_yt[cmd_yt.index("--downloader-args") + 1]
+            self.assertIn("-x 16 -s 16 -j 16", dl_args)
+            self.assertNotIn("--check-certificate=false", dl_args)
             self.assertNotIn("--no-check-certificate", cmd_yt)
 
-            cmd_yt_insec, _ = self._rakit(tmp, "https://www.youtube.com/watch?v=dQw4w9WgXcQ", fmt_idx=1, allow_insecure_tls=True)
+            cmd_yt_8, _ = self._rakit(
+                tmp, "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                fmt_idx=1, conn_val="8", allow_insecure_tls=False
+            )
+            dl_args_8 = cmd_yt_8[cmd_yt_8.index("--downloader-args") + 1]
+            self.assertIn("-x 8 -s 8 -j 8", dl_args_8)
+
+            cmd_yt_insec, _ = self._rakit(
+                tmp, "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                fmt_idx=1, conn_val="16", allow_insecure_tls=True
+            )
             self.assertIn("--no-check-certificate", cmd_yt_insec)
+            dl_args_insec = cmd_yt_insec[cmd_yt_insec.index("--downloader-args") + 1]
+            self.assertIn("--check-certificate=false", dl_args_insec)
+
+            with mock.patch("shutil.which", side_effect=lambda r: "/usr/bin/node" if r == "node" else None):
+                cmd_yt_prot, _ = self._rakit(
+                    tmp, "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                    fmt_idx=11, conn_val="32", allow_insecure_tls=False
+                )
+            self.assertIn("--js-runtimes", cmd_yt_prot)
+            self.assertEqual(cmd_yt_prot[cmd_yt_prot.index("--js-runtimes") + 1], "node")
+            self.assertIn("--downloader", cmd_yt_prot)
+            self.assertEqual(cmd_yt_prot[cmd_yt_prot.index("--downloader") + 1], "aria2c")
+            dl_args_prot = cmd_yt_prot[cmd_yt_prot.index("--downloader-args") + 1]
+            self.assertIn("-x 16 -s 16 -j 16", dl_args_prot)
+
+    def test_youtube_smart_fallback_pakai_http_chunk_size_10m(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cmd_yt, url_yt = self._rakit(
+                tmp, "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                fmt_idx=1, conn_val="16"
+            )
+            proc_fail = mock.MagicMock()
+            proc_fail.stdout = ["ERROR: aria2c exited with status 503\n"]
+            proc_fail.returncode = 1
+            proc_ok = mock.MagicMock()
+            proc_ok.stdout = []
+            proc_ok.returncode = 0
+
+            task_data = {"t1": {"cmd": cmd_yt, "url": url_yt, "dir": tmp, "error": ""}}
+            active_tasks = {}
+            cb = {
+                "ui_call": lambda fn: fn(),
+                "append_log": lambda *_a, **_k: None,
+                "get_is_id": lambda: True,
+                "get_initial_name": lambda *_a: "video.mp4",
+                "set_prep_stage": lambda *_a, **_k: None,
+                "set_tree_col": lambda *_a, **_k: None,
+                "kunci_mode_menyatukan": lambda *_a, **_k: None,
+                "reset_stream_ui": lambda *_a, **_k: None,
+                "update_judul_popup": lambda *_a, **_k: None,
+                "update_ui_unduh": lambda *_a, **_k: None,
+                "on_canceled": lambda *_a, **_k: None,
+                "on_done": lambda *_a, **_k: None,
+                "on_failed": lambda *_a, **_k: None,
+                "on_finally": lambda *_a, **_k: None,
+            }
+            with mock.patch("subprocess.Popen", side_effect=[proc_fail, proc_ok]) as p_popen:
+                eng.jalankan_tugas_unduhan("t1", cmd_yt, tmp, url_yt, False, active_tasks, task_data, cb)
+
+            self.assertEqual(p_popen.call_count, 2)
+            cmd_fb = p_popen.call_args_list[1][0][0]
+            self.assertNotIn("--downloader", cmd_fb)
+            self.assertIn("--http-chunk-size", cmd_fb)
+            self.assertEqual(cmd_fb[cmd_fb.index("--http-chunk-size") + 1], "10M")
+            self.assertIn("--impersonate", cmd_fb)
 
     def test_non_youtube_video_handoff_aria2_hormati_tls(self):
         with tempfile.TemporaryDirectory() as tmp:
