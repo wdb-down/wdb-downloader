@@ -18,10 +18,11 @@ if [ "$HOST_ARCH" != "$ARCH" ]; then
 fi
 
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+APP_VERSION="$(python3 -c 'import re, sys; m = re.search(r"^APP_VERSION\s*=\s*[\x27\"]([^\x27\"]+)[\x27\"]", open(sys.argv[1], encoding="utf-8").read(), re.M); assert m, "APP_VERSION tidak ditemukan"; print(m.group(1))' "$PROJECT_DIR/wdb_engine.py")"
 CACHE_DIR="$PROJECT_DIR/.appimage_cache"
 BUILD_DIR="$PROJECT_DIR/.appimage_build"
 APPDIR="$BUILD_DIR/${APP_NAME}.AppDir"
-OUT_APPIMAGE="$PROJECT_DIR/${APP_NAME}-${ARCH}.AppImage"
+OUT_APPIMAGE="$PROJECT_DIR/${APP_NAME}-v${APP_VERSION}-${ARCH}.AppImage"
 
 cleanup() {
     rm -rf "$BUILD_DIR"

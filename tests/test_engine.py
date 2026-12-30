@@ -161,44 +161,41 @@ class TestRakitPerintahUnduh(unittest.TestCase):
 
     def test_youtube_pakai_aria2_aman_tanpa_paksa_player_client(self):
         with tempfile.TemporaryDirectory() as tmp:
-            cmd_yt, _ = self._rakit(
-                tmp, "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-                fmt_idx=1, conn_val="32", allow_insecure_tls=False
-            )
+            with mock.patch("shutil.which", side_effect=lambda r: "/usr/bin/node" if r == "node" else None):
+                cmd_yt, _ = self._rakit(
+                    tmp, "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                    fmt_idx=1, conn_val="32", allow_insecure_tls=False
+                )
             self.assertNotIn("youtube:player_client=default", cmd_yt)
-            self.assertIn("--downloader", cmd_yt)
-            self.assertEqual(cmd_yt[cmd_yt.index("--downloader") + 1], "aria2c")
-            dl_args = cmd_yt[cmd_yt.index("--downloader-args") + 1]
-            self.assertIn("-x 16 -s 16 -j 16", dl_args)
-            self.assertNotIn("--check-certificate=false", dl_args)
+            self.assertNotIn("--downloader", cmd_yt)
+            self.assertNotIn("aria2c", cmd_yt)
+            self.assertIn("--http-chunk-size", cmd_yt)
+            self.assertEqual(cmd_yt[cmd_yt.index("--http-chunk-size") + 1], "2M")
+            self.assertIn("--js-runtimes", cmd_yt)
+            self.assertEqual(cmd_yt[cmd_yt.index("--js-runtimes") + 1], "node")
             self.assertNotIn("--no-check-certificate", cmd_yt)
-
-            cmd_yt_8, _ = self._rakit(
-                tmp, "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-                fmt_idx=1, conn_val="8", allow_insecure_tls=False
-            )
-            dl_args_8 = cmd_yt_8[cmd_yt_8.index("--downloader-args") + 1]
-            self.assertIn("-x 8 -s 8 -j 8", dl_args_8)
 
             cmd_yt_insec, _ = self._rakit(
                 tmp, "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
                 fmt_idx=1, conn_val="16", allow_insecure_tls=True
             )
             self.assertIn("--no-check-certificate", cmd_yt_insec)
-            dl_args_insec = cmd_yt_insec[cmd_yt_insec.index("--downloader-args") + 1]
-            self.assertIn("--check-certificate=false", dl_args_insec)
+            self.assertNotIn("--downloader", cmd_yt_insec)
+            self.assertIn("--http-chunk-size", cmd_yt_insec)
+            self.assertEqual(cmd_yt_insec[cmd_yt_insec.index("--http-chunk-size") + 1], "2M")
 
             with mock.patch("shutil.which", side_effect=lambda r: "/usr/bin/node" if r == "node" else None):
                 cmd_yt_prot, _ = self._rakit(
                     tmp, "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
                     fmt_idx=11, conn_val="32", allow_insecure_tls=False
                 )
+            self.assertNotIn("youtube:player_client=default", cmd_yt_prot)
+            self.assertNotIn("--downloader", cmd_yt_prot)
+            self.assertNotIn("aria2c", cmd_yt_prot)
             self.assertIn("--js-runtimes", cmd_yt_prot)
             self.assertEqual(cmd_yt_prot[cmd_yt_prot.index("--js-runtimes") + 1], "node")
-            self.assertIn("--downloader", cmd_yt_prot)
-            self.assertEqual(cmd_yt_prot[cmd_yt_prot.index("--downloader") + 1], "aria2c")
-            dl_args_prot = cmd_yt_prot[cmd_yt_prot.index("--downloader-args") + 1]
-            self.assertIn("-x 16 -s 16 -j 16", dl_args_prot)
+            self.assertIn("--http-chunk-size", cmd_yt_prot)
+            self.assertEqual(cmd_yt_prot[cmd_yt_prot.index("--http-chunk-size") + 1], "2M")
 
     def test_youtube_smart_fallback_pakai_http_chunk_size_10m(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -206,6 +203,9 @@ class TestRakitPerintahUnduh(unittest.TestCase):
                 tmp, "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
                 fmt_idx=1, conn_val="16"
             )
+            idx_hcs = cmd_yt.index("--http-chunk-size")
+            cmd_yt = cmd_yt[:idx_hcs] + cmd_yt[idx_hcs + 2:]
+            cmd_yt = cmd_yt[:-1] + ["--downloader", "aria2c", "--downloader-args", "aria2c:-x 8", cmd_yt[-1]]
             proc_fail = mock.MagicMock()
             proc_fail.stdout = ["ERROR: aria2c exited with status 503\n"]
             proc_fail.returncode = 1

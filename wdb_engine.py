@@ -18,7 +18,7 @@ from logging.handlers import RotatingFileHandler
 
 IS_WINDOWS = os.name == "nt"
 IS_APPIMAGE = bool(os.environ.get("APPIMAGE"))
-APP_VERSION = "1.0.5"
+APP_VERSION = "1.0.5.0"
 
 def _folder_data_wdb():
     if IS_WINDOWS:
@@ -717,11 +717,7 @@ def rakit_perintah_unduh(
                 if shutil.which(js_rt):
                     cmd.extend(['--js-runtimes', js_rt])
                     break
-            aria2_yt_args = _rakit_args_aria2_handoff(
-                aria2_safe_conn, piece_selector="default", timeout_s=10,
-                allow_insecure_tls=allow_insecure_tls, global_speed_limit=global_speed_limit
-            )
-            cmd.extend(['--downloader', 'aria2c', '--downloader-args', aria2_yt_args])
+            cmd.extend(['--http-chunk-size', '2M'])
         else:
             aria2_handoff_args = _rakit_args_aria2_handoff(
                 aria2_safe_conn, piece_selector="geom", timeout_s=8,
@@ -855,11 +851,7 @@ def rakit_perintah_unduh(
         if start_time or end_time:
             cmd.extend(['--download-sections', f"*{start_time if start_time else '00:00:00'}-{end_time if end_time else 'inf'}"])
         elif is_youtube:
-            aria2_yt_args = _rakit_args_aria2_handoff(
-                aria2_safe_conn, piece_selector="default", timeout_s=10,
-                allow_insecure_tls=allow_insecure_tls, global_speed_limit=global_speed_limit
-            )
-            cmd.extend(['--downloader', 'aria2c', '--downloader-args', aria2_yt_args])
+            cmd.extend(['--http-chunk-size', '2M'])
         else:
             aria2_handoff_args = _rakit_args_aria2_handoff(
                 aria2_safe_conn, piece_selector="default", timeout_s=8,
